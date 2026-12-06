@@ -5,22 +5,21 @@
  * Responsibilities:
  *  - Detect Gmail inbox
  *  - Extract email metadata with STABLE IDs
- *  - Classify emails via rules (Phase 2) + local Qwen2.5-0.5B via Ollama (Phase 3)
+ *  - Classify emails via rules (Phase 2) + background-delegated Ollama AI (Phase 3)
  *  - Inject the classification panel directly into the page
  *  - Handle confirm/reject via chrome.storage
  *  - Report page state to background / popup
  *
  * Phase 2 only CLASSIFIES emails. Trash/deletion comes in Phase 4.
+ *
+ * NOTE: AI classification calls go through background.js to avoid CORS
+ * restrictions on http://localhost:11434 from mail.google.com.
  */
 
 const HOST = 'mail.google.com';
-const OLLAMA_URL = 'http://localhost:11434/api/generate';
-const OLLAMA_MODEL = 'qwen2.5:0.5b';
 
 const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
-  AI_CACHE: 'email_clean_ai_cache',
-  SETTINGS: 'email_clean_settings',
 };
 
 function isGmail() {
@@ -34,8 +33,6 @@ if (!isGmail()) {
 let panelInjected = false;
 let panelMinimized = false;
 let confirmed = {};
-let aiCache = {};
-let settings = { useLocalAI: false };
 let currentUrl = location.href;
 
 // --- Stable email ID ---
@@ -121,105 +118,6 @@ function parseEmailRow(row) {
   }
 }
 
-// --- AI Classification (Phase 3) ---
-
-async function loadAICache() {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.AI_CACHE);
-  aiCache = result[STORAGE_KEYS.AI_CACHE] || {};
-}
-
-async function saveAICache() {
-  await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
-}
-
-async function classifyWithAI(email) {
-  if (!settings.useLocalAI) return null;
-
-  // Check cache first
-  if (aiCache[email.id]) {
-    return aiCache[email.id];
-  }
-
-  const prompt = `You are an email classifier. Classify the following email into exactly one of these categories:
-- Receipts & Invoices
-- Shipping & Delivery
-- Newsletters & Promotions
-- Social & Networking
-- Account & Security Updates
-- Other
-
-Respond with ONLY the category name, nothing else.
-
-From: ${email.sender}
-Subject: ${email.subject}
-Snippet: ${email.snippet}`;
-
-  try {
-    const response = await fetch(OLLAMA_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: OLLAMA_MODEL,
-        prompt,
-        stream: false,
-        temperature: 0.1,
-      }),
-    });
-
-    if (!response.ok) {
-      console.log('[Email Clean] Ollama API returned', response.status);
-      return null;
-    }
-
-    const data = await response.json();
-    const raw = (data.response || '').trim();
-
-    // Map Qwen's response to our category IDs
-    const categoryMap = {
-      'receipts & invoices': 'receipts',
-      'shipping & delivery': 'shipping',
-      'newsletters & promotions': 'newsletters',
-      'social & networking': 'social',
-      'account & security updates': 'updates',
-      'other': null,
-    };
-
-    const key = raw.toLowerCase();
-    const categoryId = categoryMap[key];
-
-    if (!categoryId) {
-      // Qwen returned something unexpected — treat as "Other" / no match
-      aiCache[email.id] = null;
-      await saveAICache();
-      return null;
-    }
-
-    const ruleMap = {
-      receipts: { name: 'Receipts & Invoices', ruleId: 'ai_receipts' },
-      shipping: { name: 'Shipping & Delivery', ruleId: 'ai_shipping' },
-      newsletters: { name: 'Newsletters & Promotions', ruleId: 'ai_newsletters' },
-      social: { name: 'Social & Networking', ruleId: 'ai_social' },
-      updates: { name: 'Account & Security Updates', ruleId: 'ai_updates' },
-    };
-
-    const suggestion = {
-      categoryId,
-      categoryName: ruleMap[categoryId].name,
-      confidence: 0.7,
-      ruleId: ruleMap[categoryId].ruleId,
-      fromAI: true,
-    };
-
-    aiCache[email.id] = suggestion;
-    await saveAICache();
-    console.log(`[Email Clean] AI classified: ${email.sender} → ${categoryName}`);
-    return suggestion;
-  } catch (e) {
-    console.log('[Email Clean] Ollama not reachable (is it running?):', e.message);
-    return null;
-  }
-}
-
 // --- Classification rules (Phase 2) ---
 
 const CATEGORY_MAP = {
@@ -247,16 +145,30 @@ function classifyRules(email) {
   return null;
 }
 
+// --- AI Classification via background service worker (Phase 3) ---
+// Delegated to background.js to avoid CORS on http://localhost:11434
+
+async function classifyWithAI(email) {
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'CLASSIFY_WITH_AI',
+      payload: email,
+    });
+    return response.suggestion || null;
+  } catch (e) {
+    console.log('[Email Clean] AI classification failed:', e.message);
+    return null;
+  }
+}
+
 async function classifyEmail(email) {
   // 1. Try rules first
   const ruleResult = classifyRules(email);
   if (ruleResult) return ruleResult;
 
-  // 2. Fall back to local AI (Qwen via Ollama)
-  if (settings.useLocalAI) {
-    const aiResult = await classifyWithAI(email);
-    if (aiResult) return aiResult;
-  }
+  // 2. Fall back to local AI (Qwen via Ollama, via background worker)
+  const aiResult = await classifyWithAI(email);
+  if (aiResult) return aiResult;
 
   return null;
 }
@@ -520,11 +432,6 @@ async function saveConfirmed() {
   await chrome.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: confirmed });
 }
 
-async function loadSettings() {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
-  settings = result[STORAGE_KEYS.SETTINGS] || { useLocalAI: false };
-}
-
 async function confirmEmail(emailId, suggestion) {
   confirmed[emailId] = {
     categoryId: suggestion.categoryId,
@@ -548,7 +455,6 @@ async function rejectEmail(emailId) {
 
 async function handleConfirmAll() {
   await loadConfirmed();
-  await loadAICache();
   const emails = extractEmails().filter((e) => !confirmed[e.id]);
   for (const email of emails) {
     const suggestion = await classifyEmail(email);
@@ -658,8 +564,6 @@ function reportState() {
 
 async function init() {
   await loadConfirmed();
-  await loadAICache();
-  await loadSettings();
   currentUrl = location.href;
   reportState();
 

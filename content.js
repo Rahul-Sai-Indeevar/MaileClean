@@ -4,12 +4,16 @@
  *
  * Responsibilities:
  *  - Detect Gmail inbox
- *  * Extract email metadata (sender, subject, snippet, date, unread)
- *  - Inject the classification panel (iframe) so the user can confirm/reject suggestions
+ *  - Extract email metadata (sender, subject, snippet, date, unread)
+ *  - Inject the classification panel directly into the page (no iframe)
+ *  - Handle confirm/reject via chrome.storage
  *  - Report page state to background / popup
  */
 
 const HOST = 'mail.google.com';
+const STORAGE_KEYS = {
+  CONFIRMED: 'email_clean_confirmed',
+};
 
 function isGmail() {
   return location.hostname.endsWith(HOST);
@@ -19,8 +23,8 @@ if (!isGmail()) {
   console.log('[Email Clean] Content script: not on Gmail. Exiting.');
 }
 
-const PANEL_URL = chrome.runtime.getURL('classify-panel.html');
 let panelInjected = false;
+let confirmed = {};
 
 // --- Gmail email extraction ---
 
@@ -29,20 +33,29 @@ function extractEmails() {
   const seen = new Set();
 
   // Gmail uses dynamic class names. Try multiple selectors for conversation rows.
-  const rowSelectors = ['tr.zA', 'tr.zE', 'div.zA', 'div.yK', 'tr[role="row"]'];
+  const rowSelectors = [
+    'tr.zA', 'tr.zE', 'div.zA', 'div.yK',
+    'tr[role="row"]', 'div[role="row"]',
+    'table tr', '.zA', '.zE',
+  ];
 
   for (const sel of rowSelectors) {
-    const rows = document.querySelectorAll(sel);
-    for (const row of rows) {
-      const email = parseEmailRow(row);
-      if (email && !seen.has(email.id)) {
-        seen.add(email.id);
-        emails.push(email);
+    try {
+      const rows = document.querySelectorAll(sel);
+      for (const row of rows) {
+        const email = parseEmailRow(row);
+        if (email && !seen.has(email.id)) {
+          seen.add(email.id);
+          emails.push(email);
+        }
       }
+      if (emails.length > 0) break;
+    } catch (e) {
+      // selector may be invalid, try next
     }
-    if (emails.length > 0) break; // first selector that yields results wins
   }
 
+  console.log(`[Email Clean] Extracted ${emails.length} emails using selector scan`);
   return emails;
 }
 
@@ -50,12 +63,13 @@ function parseEmailRow(row) {
   try {
     const id = row.getAttribute('id') || row.dataset.legacyMessageId || Math.random().toString(36).slice(2);
 
-    // Sender: look for email address pattern
+    // Sender: look for email address pattern in the row text
     let sender = '';
     const textContent = row.textContent || '';
     const emailMatch = textContent.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-    if (emailMatch) sender = emailMatch[0];
-    else {
+    if (emailMatch) {
+      sender = emailMatch[0];
+    } else {
       const lines = textContent.split('\n').map((l) => l.trim()).filter(Boolean);
       sender = lines[0] || 'Unknown';
     }
@@ -87,52 +101,278 @@ function parseEmailRow(row) {
   }
 }
 
-// --- Panel injection ---
+// --- Classification rules (inline, mirrored from rules.js) ---
+
+function classifyEmail(email) {
+  const text = (email.subject + ' ' + email.sender + ' ' + email.snippet).toLowerCase();
+  const rules = [
+    { id: 'receipts', name: 'Receipts & Invoices', k: ['invoice','receipt','order confirmation','payment received','billing','tax invoice'] },
+    { id: 'shipping', name: 'Shipping & Delivery', k: ['tracking','shipment','delivered','out for delivery','package','shipping confirmation'] },
+    { id: 'newsletters', name: 'Newsletters & Promotions', k: ['unsubscribe','newsletter','sale','discount','promo','coupon'] },
+    { id: 'social', name: 'Social & Networking', k: ['linkedin','twitter','facebook','instagram','connection request'] },
+    { id: 'updates', name: 'Account & Security Updates', k: ['password reset','security alert','sign-in','account verification'] },
+  ];
+  for (const r of rules) {
+    if (r.k.some((key) => text.includes(key))) {
+      return { categoryId: r.id, categoryName: r.name, confidence: 0.8, ruleId: r.id };
+    }
+  }
+  return null;
+}
+
+// --- Panel DOM ---
+
+function escapeHtml(text) {
+  if (!text) return '';
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+function formatDate(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
 
 function injectPanel() {
   if (panelInjected) return;
-  const existing = document.getElementById('email-clean-panel-frame');
+  const existing = document.getElementById('email-clean-panel');
   if (existing) {
     panelInjected = true;
-    return;
+    existing.remove();
   }
 
-  const iframe = document.createElement('iframe');
-  iframe.id = 'email-clean-panel-frame';
-  iframe.src = PANEL_URL;
-  iframe.style.cssText = `
+  const panel = document.createElement('div');
+  panel.id = 'email-clean-panel';
+  panel.style.cssText = `
     position: fixed;
-    top: 60px;
+    top: 80px;
     right: 20px;
     width: 440px;
-    height: 70vh;
-    max-height: 700px;
-    border: none;
+    max-height: 75vh;
+    background: #fff;
+    border: 1px solid #dadce0;
     border-radius: 12px;
     box-shadow: 0 8px 32px rgba(0,0,0,0.25);
     z-index: 2147483647;
-    background: #fff;
+    display: flex;
+    flex-direction: column;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   `;
 
-  // Allow the iframe to use chrome APIs (it loads as an extension page)
-  iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+  panel.innerHTML = `
+    <div style="padding: 16px; border-bottom: 1px solid #dadce0; display: flex; justify-content: space-between; align-items: center;">
+      <div>
+        <div style="font-size: 16px; font-weight: 600;">Email Clean</div>
+        <div id="ec-count" style="font-size: 13px; color: #5f6368;">0 emails to classify</div>
+      </div>
+      <button id="ec-close" style="background: none; border: none; font-size: 20px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">×</button>
+    </div>
+    <div style="padding: 12px 16px; font-size: 13px; color: #5f6368;">
+      Review and confirm suggested categories before they're applied.
+    </div>
+    <div id="ec-list" style="padding: 0 16px 12px; overflow-y: auto; max-height: 400px;"></div>
+    <div id="ec-actions" style="display: none; padding: 12px 16px; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
+      <button id="ec-confirm-all">Confirm All</button>
+      <button id="ec-reject-all">Reject All</button>
+    </div>
+    <div style="padding: 12px 16px; font-size: 12px; color: #5f6368; border-top: 1px solid #dadce0;">
+      Categories are applied only after you confirm. AI classification coming in Phase 3.
+    </div>
+  `;
 
-  document.body.appendChild(iframe);
+  document.body.appendChild(panel);
   panelInjected = true;
 
-  console.log('[Email Clean] Classification panel injected');
+  // Styles
+  const style = document.createElement('style');
+  style.textContent = `
+    #email-clean-panel .email-card {
+      border: 1px solid #dadce0;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 10px;
+      background: #f8f9fa;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+    #email-clean-panel .email-meta { flex: 1; }
+    #email-clean-panel .sender { font-weight: 600; font-size: 14px; color: #202124; }
+    #email-clean-panel .subject { font-size: 13px; color: #3c4043; margin: 2px 0 4px; }
+    #email-clean-panel .snippet { font-size: 12px; color: #5f6368; margin-bottom: 6px; }
+    #email-clean-panel .date { font-size: 11px; color: #9aa0a6; }
+    #email-clean-panel .category-badge {
+      display: inline-block;
+      padding: 4px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #e8f0fe;
+      color: #1a73e8;
+      margin-bottom: 6px;
+    }
+    #email-clean-panel .email-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+    #email-clean-panel .btn-group { display: flex; gap: 6px; }
+    #email-clean-panel button {
+      padding: 6px 12px;
+      border: 1px solid #dadce0;
+      border-radius: 6px;
+      background: #fff;
+      color: #202124;
+      font-size: 12px;
+      cursor: pointer;
+      min-width: 70px;
+    }
+    #email-clean-panel button:hover { background: #f8f9fa; border-color: #ccc; }
+    #email-clean-panel button.confirm {
+      background: #1a73e8;
+      color: #fff;
+      border-color: #1a73e8;
+    }
+    #email-clean-panel button.confirm:hover { background: #1557b0; }
+    #email-clean-panel button.confirm:disabled { background: #e8eaed; color: #9aa0a6; border-color: #dadce0; cursor: not-allowed; }
+    #email-clean-panel button.reject { color: #d93025; }
+    #email-clean-panel button.reject:hover { background: #fce8e6; }
+    #email-clean-panel button.reject:disabled { background: #f1f3f4; color: #9aa0a6; border-color: #dadce0; cursor: not-allowed; }
+    #email-clean-panel .empty { text-align: center; color: #5f6368; padding: 20px; font-size: 14px; }
+  `;
+  document.head.appendChild(style);
 
-  iframe.addEventListener('load', () => {
-    console.log('[Email Clean] Panel iframe loaded');
-  });
+  // Wire up events
+  document.getElementById('ec-close').addEventListener('click', removePanel);
+  document.getElementById('ec-confirm-all').addEventListener('click', handleConfirmAll);
+  document.getElementById('ec-reject-all').addEventListener('click', handleRejectAll);
+
+  console.log('[Email Clean] Classification panel injected');
 }
 
 function removePanel() {
-  const frame = document.getElementById('email-clean-panel-frame');
-  if (frame) {
-    frame.remove();
+  const panel = document.getElementById('email-clean-panel');
+  if (panel) {
+    panel.remove();
     panelInjected = false;
   }
+  // Remove style tag
+  const style = document.querySelector('style');
+  if (style && style.textContent && style.textContent.includes('email-clean-panel .email-card')) {
+    style.remove();
+  }
+}
+
+async function loadConfirmed() {
+  const result = await chrome.storage.local.get(STORAGE_KEYS.CONFIRMED);
+  confirmed = result[STORAGE_KEYS.CONFIRMED] || {};
+}
+
+async function saveConfirmed() {
+  await chrome.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: confirmed });
+}
+
+async function confirmEmail(emailId, suggestion) {
+  confirmed[emailId] = {
+    categoryId: suggestion.categoryId,
+    categoryName: suggestion.categoryName,
+    ruleId: suggestion.ruleId,
+    confirmedAt: Date.now(),
+  };
+  await saveConfirmed();
+  renderPanel();
+}
+
+async function rejectEmail(emailId) {
+  if (!confirmed[emailId]) {
+    confirmed[emailId] = { rejected: true, rejectedAt: Date.now() };
+    await saveConfirmed();
+  }
+  renderPanel();
+}
+
+async function handleConfirmAll() {
+  const emails = extractEmails().filter((e) => !confirmed[e.id]);
+  for (const email of emails) {
+    const suggestion = classifyEmail(email);
+    if (suggestion) await confirmEmail(email.id, suggestion);
+  }
+  renderPanel();
+}
+
+async function handleRejectAll() {
+  const emails = extractEmails().filter((e) => !confirmed[e.id]);
+  for (const email of emails) {
+    await rejectEmail(email.id);
+  }
+  renderPanel();
+}
+
+function renderPanel() {
+  const list = document.getElementById('ec-list');
+  const countEl = document.getElementById('ec-count');
+  const actions = document.getElementById('ec-actions');
+
+  if (!list) return;
+
+  const emails = extractEmails();
+  const pending = emails.filter((e) => !confirmed[e.id]);
+
+  if (pending.length === 0) {
+    list.innerHTML = '<div class="empty">No emails pending classification.</div>';
+    countEl.textContent = 'All caught up';
+    actions.style.display = 'none';
+    return;
+  }
+
+  countEl.textContent = `${pending.length} email${pending.length !== 1 ? 's' : ''} to classify`;
+  actions.style.display = 'flex';
+  list.innerHTML = '';
+
+  pending.forEach((email) => {
+    const suggestion = classifyEmail(email);
+    const card = document.createElement('div');
+    card.className = 'email-card';
+    card.dataset.emailId = email.id;
+
+    const isConfirmed = !!confirmed[email.id];
+
+    card.innerHTML = `
+      <div class="email-meta">
+        <div class="sender">${escapeHtml(email.sender)}</div>
+        <div class="subject">${escapeHtml(email.subject)}</div>
+        <div class="snippet">${escapeHtml(email.snippet)}</div>
+        <div class="date">${formatDate(email.date)}</div>
+      </div>
+      <div class="email-actions">
+        ${suggestion
+          ? `<span class="category-badge">${escapeHtml(suggestion.categoryName)}</span>`
+          : `<span class="category-badge" style="background:#ececec;color:#5f6368;">No match</span>`}
+        <div class="btn-group">
+          ${isConfirmed
+            ? `<button class="confirm" disabled>Confirmed</button>`
+            : suggestion
+              ? `<button class="confirm" data-action="confirm" data-id="${email.id}">Confirm</button>
+                 <button class="reject" data-action="reject" data-id="${email.id}">Reject</button>`
+              : `<button class="reject" disabled>No suggestion</button>`}
+        </div>
+      </div>
+    `;
+
+    const btnGroup = card.querySelector('.btn-group');
+    btnGroup.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const id = btn.dataset.id;
+      if (action === 'confirm' && id) {
+        const suggestion = classifyEmail(email);
+        if (suggestion) await confirmEmail(id, suggestion);
+      } else if (action === 'reject' && id) {
+        await rejectEmail(id);
+      }
+    });
+
+    list.appendChild(card);
+  });
 }
 
 // --- Page state reporting ---
@@ -151,27 +391,34 @@ function reportState() {
     // Background not ready yet
   });
 
-  console.log('[Email Clean] Page state:', { url: state.url, inboxDetected: state.inboxDetected, emailCount: state.visibleEmailRows });
+  console.log('[Email Clean] Page state:', {
+    url: state.url,
+    inboxDetected: state.inboxDetected,
+    emailCount: state.visibleEmailRows,
+  });
   return state;
 }
 
 // --- Main ---
 
-reportState();
+async function init() {
+  await loadConfirmed();
+  reportState();
 
-// Inject panel once Gmail inbox is present
-function ensurePanel() {
   if (document.querySelector('div[role="main"]')) {
     injectPanel();
+    renderPanel();
   }
 }
-ensurePanel();
+
+init();
 
 // Re-scan when Gmail navigates between views (SPA)
 const observer = new MutationObserver(() => {
   const inbox = document.querySelector('div[role="main"]');
   if (inbox && !panelInjected) {
     injectPanel();
+    renderPanel();
     reportState();
   }
   if (!inbox && panelInjected) {

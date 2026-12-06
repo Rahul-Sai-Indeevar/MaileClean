@@ -1,17 +1,21 @@
 /**
- * Email Clean — Classification Panel (Phase 2)
+ * Email Clean — Classification Panel UI (Phase 2)
  *
- * Injected into Gmail to show suggested categories and ask the user
- * to confirm before applying them.
+ * Pure UI module. Injected HTML is rendered directly into Gmail's page.
+ * All chrome.* API calls are handled by content.js; this module only
+ * renders and reports user actions via callbacks.
  */
 
 const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
-  RULES: 'email_clean_rules',
 };
 
-let pendingEmails = []; // emails awaiting user confirmation
-let confirmed = {};     // emailId => { categoryId, categoryName, ruleId, confirmedAt }
+let panelElement = null;
+let pendingEmails = [];
+let confirmed = {};
+let onConfirm = null;
+let onReject = null;
+let onClose = null;
 
 // --- DOM helpers ---
 
@@ -19,13 +23,25 @@ function $(sel, root = document) {
   return root.querySelector(sel);
 }
 
+function escapeHtml(text) {
+  if (!text) return '';
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+function formatDate(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
 function createEmailCard(email, suggestion) {
   const card = document.createElement('div');
   card.className = 'email-card';
   card.dataset.emailId = email.id;
 
-  const confirmedEntry = confirmed[email.id];
-  const isConfirmed = !!confirmedEntry;
+  const isConfirmed = !!confirmed[email.id];
 
   card.innerHTML = `
     <div class="email-meta">
@@ -54,10 +70,10 @@ function createEmailCard(email, suggestion) {
     const btn = e.target.closest('button');
     if (!btn) return;
     const action = btn.dataset.action;
-    if (action === 'confirm') {
-      confirmEmail(email.id, suggestion);
-    } else if (action === 'reject') {
-      rejectEmail(email.id);
+    if (action === 'confirm' && onConfirm) {
+      onConfirm(email.id, suggestion);
+    } else if (action === 'reject' && onReject) {
+      onReject(email.id);
     }
     render();
   });
@@ -65,64 +81,22 @@ function createEmailCard(email, suggestion) {
   return card;
 }
 
-function escapeHtml(text) {
-  if (!text) return '';
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
-}
-
-function formatDate(ts) {
-  if (!ts) return '—';
-  const d = new Date(ts);
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
-async function loadConfirmed() {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.CONFIRMED);
-  confirmed = result[STORAGE_KEYS.CONFIRMED] || {};
-}
-
-async function saveConfirmed() {
-  await chrome.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: confirmed });
-}
-
-async function confirmEmail(emailId, suggestion) {
-  confirmed[emailId] = {
-    categoryId: suggestion.categoryId,
-    categoryName: suggestion.categoryName,
-    ruleId: suggestion.ruleId,
-    confirmedAt: Date.now(),
-  };
-  await saveConfirmed();
-  // Remove from pending
-  pendingEmails = pendingEmails.filter((e) => e.id !== emailId);
-  chrome.runtime.sendMessage({ type: 'EMAIL_CLASSIFIED', payload: { emailId, suggestion } }).catch(() => {});
-}
-
-async function rejectEmail(emailId) {
-  // Mark as explicitly rejected (don't re-suggest this rule)
-  if (!confirmed[emailId]) {
-    confirmed[emailId] = { rejected: true, rejectedAt: Date.now() };
-    await saveConfirmed();
-  }
-  pendingEmails = pendingEmails.filter((e) => e.id !== emailId);
-}
-
 function render() {
   const list = $('#emailList');
   const countEl = $('#count');
   const actions = $('#actions');
 
+  if (!panelElement) return;
+
   if (!pendingEmails || pendingEmails.length === 0) {
     list.innerHTML = '<div class="empty">No emails pending classification.</div>';
     countEl.textContent = 'All caught up';
-    actions.style.display = 'none';
+    if (actions) actions.style.display = 'none';
     return;
   }
 
   countEl.textContent = `${pendingEmails.length} email${pendingEmails.length !== 1 ? 's' : ''} to classify`;
-  actions.style.display = 'flex';
+  if (actions) actions.style.display = 'flex';
   list.innerHTML = '';
 
   pendingEmails.forEach((email) => {
@@ -132,7 +106,6 @@ function render() {
 }
 
 function classifyEmail(email) {
-  // Simple inline rule match (mirrors rules.js for the panel; in Phase 3 we call background)
   const text = (email.subject + ' ' + email.sender + ' ' + email.snippet).toLowerCase();
   const rules = [
     { id: 'receipts', name: 'Receipts & Invoices', k: ['invoice','receipt','order confirmation','payment received','billing','tax invoice'] },
@@ -149,119 +122,157 @@ function classifyEmail(email) {
   return null;
 }
 
-// --- Gmail email extraction ---
+// --- Public API ---
 
-function extractEmails() {
-  const emails = [];
-  const seen = new Set();
+function init({ emails, confirmed: conf, onConfirmCb, onRejectCb, onCloseCb }) {
+  pendingEmails = emails.filter((e) => !conf[e.id]);
+  confirmed = conf || {};
+  onConfirm = onConfirmCb;
+  onReject = onRejectCb;
+  onClose = onCloseCb;
 
-  // Gmail uses dynamic class names. Try multiple selectors for conversation rows.
-  const rowSelectors = ['tr.zA', 'tr.zE', 'div.zA', 'div.yK', 'tr[role="row"]'];
+  // Build panel HTML
+  panelElement = document.createElement('div');
+  panelElement.id = 'email-clean-panel';
+  panelElement.style.cssText = `
+    position: fixed;
+    top: 80px;
+    right: 20px;
+    width: 440px;
+    max-height: 75vh;
+    background: #fff;
+    border: 1px solid #dadce0;
+    border-radius: 12px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.25);
+    z-index: 2147483647;
+    display: flex;
+    flex-direction: column;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  `;
 
-  for (const sel of rowSelectors) {
-    const rows = document.querySelectorAll(sel);
-    for (const row of rows) {
-      const email = parseEmailRow(row);
-      if (email && !seen.has(email.id)) {
-        seen.add(email.id);
-        emails.push(email);
-      }
-    }
-    if (emails.length > 0) break; // use the first selector that yields results
-  }
+  panelElement.innerHTML = `
+    <div style="padding: 16px; border-bottom: 1px solid #dadce0; display: flex; justify-content: space-between; align-items: center;">
+      <div>
+        <div style="font-size: 16px; font-weight: 600;">Email Clean</div>
+        <div id="count" style="font-size: 13px; color: #5f6368;">0 emails to classify</div>
+      </div>
+      <button id="btnClose" style="background: none; border: none; font-size: 20px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">×</button>
+    </div>
+    <div style="padding: 12px 16px; font-size: 13px; color: #5f6368;">
+      Review and confirm suggested categories before they're applied.
+    </div>
+    <div id="emailList" style="padding: 0 16px 12px; overflow-y: auto; max-height: 400px;"></div>
+    <div id="actions" style="display: none; padding: 12px 16px; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
+      <button id="btnConfirmAll">Confirm All</button>
+      <button id="btnRejectAll">Reject All</button>
+    </div>
+    <div style="padding: 12px 16px; font-size: 12px; color: #5f6368; border-top: 1px solid #dadce0;">
+      Categories are applied only after you confirm. AI classification coming in Phase 3.
+    </div>
+  `;
 
-  return emails;
-}
+  document.body.appendChild(panelElement);
 
-function parseEmailRow(row) {
-  try {
-    // Gmail row structure varies; grab what we can defensively
-    const id = row.getAttribute('id') || row.dataset.legacyMessageId || Math.random().toString(36).slice(2);
-
-    // Sender: look for email address pattern or sender span
-    let sender = '';
-    const senderEl = row.querySelector('span[email], .zF, .yW, [aria-label*="@"]') || row;
-    const textContent = senderEl.textContent || '';
-    const emailMatch = textContent.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-    if (emailMatch) sender = emailMatch[0];
-    else {
-      // fallback: first line of text that looks like a name
-      const lines = textContent.split('\n').map((l) => l.trim()).filter(Boolean);
-      sender = lines[0] || 'Unknown';
-    }
-
-    // Subject
-    let subject = '';
-    const subjectEl = row.querySelector('.y6, .bog, [role="cell"]:nth-child(3)') || row.querySelector('span');
-    if (subjectEl) subject = subjectEl.textContent.trim();
-
-    // Snippet
-    let snippet = '';
-    const snippetEl = row.querySelector('.y2, .xT') || row.querySelector('td:nth-last-child(2)');
-    if (snippetEl) snippet = snippetEl.textContent.trim();
-
-    // Date
-    let date = null;
-    const dateEl = row.querySelector('.yP, .Wq, [data-timestamp]');
-    if (dateEl) {
-      const ts = dateEl.getAttribute('data-timestamp');
-      if (ts) date = parseInt(ts, 10);
-    }
-
-    // Read/unread
-    const unread = !row.classList.contains('zA') && !row.querySelector('.wT') && row.querySelector('.wZ') === null;
-
-    return { id, sender, subject, snippet, date, unread };
-  } catch (e) {
-    return null;
-  }
-}
-
-// --- Main ---
-
-async function init() {
-  await loadConfirmed();
-
-  // Only show panel if not already injected
-  if ($('#email-clean-panel')) return;
-  const overlay = $('#overlay');
-  overlay.id = 'email-clean-panel';
-
-  const emails = extractEmails();
-  // Filter out already confirmed/rejected
-  pendingEmails = emails.filter((e) => !confirmed[e.id]);
-
-  render();
-
-  $('#btnClose').addEventListener('click', () => {
-    overlay.remove();
+  // Wire up events
+  $('#btnClose', panelElement).addEventListener('click', () => {
+    destroy();
+    if (onClose) onClose();
   });
 
-  $('#btnConfirmAll').addEventListener('click', async () => {
+  $('#btnConfirmAll', panelElement).addEventListener('click', async () => {
     for (const email of [...pendingEmails]) {
       const suggestion = classifyEmail(email);
-      if (suggestion) await confirmEmail(email.id, suggestion);
+      if (suggestion && onConfirm) onConfirm(email.id, suggestion);
     }
     render();
   });
 
-  $('#btnRejectAll').addEventListener('click', async () => {
+  $('#btnRejectAll', panelElement).addEventListener('click', async () => {
     for (const email of [...pendingEmails]) {
-      await rejectEmail(email.id);
+      if (onReject) onReject(email.id);
     }
     render();
   });
+
+  // Inject styles
+  const style = document.createElement('style');
+  style.textContent = `
+    #email-clean-panel .email-card {
+      border: 1px solid #dadce0;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 10px;
+      background: #f8f9fa;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+    #email-clean-panel .email-meta { flex: 1; }
+    #email-clean-panel .sender { font-weight: 600; font-size: 14px; color: #202124; }
+    #email-clean-panel .subject { font-size: 13px; color: #3c4043; margin: 2px 0 4px; }
+    #email-clean-panel .snippet { font-size: 12px; color: #5f6368; margin-bottom: 6px; }
+    #email-clean-panel .date { font-size: 11px; color: #9aa0a6; }
+    #email-clean-panel .category-badge {
+      display: inline-block;
+      padding: 4px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #e8f0fe;
+      color: #1a73e8;
+      margin-bottom: 6px;
+    }
+    #email-clean-panel .email-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+    #email-clean-panel .btn-group { display: flex; gap: 6px; }
+    #email-clean-panel button {
+      padding: 6px 12px;
+      border: 1px solid #dadce0;
+      border-radius: 6px;
+      background: #fff;
+      color: #202124;
+      font-size: 12px;
+      cursor: pointer;
+      min-width: 70px;
+    }
+    #email-clean-panel button:hover { background: #f8f9fa; border-color: #ccc; }
+    #email-clean-panel button.confirm {
+      background: #1a73e8;
+      color: #fff;
+      border-color: #1a73e8;
+    }
+    #email-clean-panel button.confirm:hover { background: #1557b0; }
+    #email-clean-panel button.confirm:disabled { background: #e8eaed; color: #9aa0a6; border-color: #dadce0; cursor: not-allowed; }
+    #email-clean-panel button.reject { color: #d93025; }
+    #email-clean-panel button.reject:hover { background: #fce8e6; }
+    #email-clean-panel button.reject:disabled { background: #f1f3f4; color: #9aa0a6; border-color: #dadce0; cursor: not-allowed; }
+    #email-clean-panel .empty { text-align: center; color: #5f6368; padding: 20px; font-size: 14px; }
+  `;
+  document.head.appendChild(style);
+
+  render();
 }
 
-// Re-scan when Gmail navigates (SPA)
-const observer = new MutationObserver(() => {
-  // Debounce-ish: only re-init if panel closed and inbox present
-  if (!$('#email-clean-panel') && document.querySelector('div[role="main"]')) {
-    init();
+function destroy() {
+  if (panelElement && panelElement.parentNode) {
+    panelElement.parentNode.removeChild(panelElement);
   }
-});
+  panelElement = null;
+  // Remove style tag
+  const style = document.querySelector('style');
+  if (style && style.textContent && style.textContent.includes('email-clean-panel .email-card')) {
+    style.remove();
+  }
+}
 
-observer.observe(document.documentElement, { childList: true, subtree: true });
+function updateEmails(emails) {
+  pendingEmails = emails.filter((e) => !confirmed[e.id]);
+  render();
+}
 
-// Auto-init on load
-init();
+function updateConfirmed(newConfirmed) {
+  confirmed = newConfirmed;
+  pendingEmails = pendingEmails.filter((e) => !confirmed[e.id]);
+  render();
+}
+
+window.emailCleanPanel = { init, destroy, updateEmails, updateConfirmed };

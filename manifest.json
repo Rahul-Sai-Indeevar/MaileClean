@@ -40,10 +40,4 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "web_accessible_resources": [
-    {
-      "resources": ["classify-panel.html", "classify-panel.js", "icons/*"],
-      "matches": ["https://mail.google.com/*"]
-    }
-  ]
 }

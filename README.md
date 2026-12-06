@@ -7,22 +7,23 @@ Browser extension (Manifest V3) that organises and personalises your email.
 - Suggests emails to move to trash based on your mail activity
 - Reminds you on day 29 to check trash before items are permanently deleted at day 30
 
-## Phase 1 — what's included now
-- `manifest.json` — extension manifest (permissions: storage, tabs, alarms, mail.google.com)
-- `background.js` — service worker, message handling, storage, alarm scaffolding
-- `content.js` — content script injected into Gmail; detects inbox and reports page state
-- `popup.html` / `popup.js` — quick status popup (open Gmail, open options)
-- `options.html` / `options.js` — settings (AI toggle, deletion sensitivity, reminder toggle, categories list)
-- `icons/` — placeholder folder for extension icons (add your own PNGs)
+## Phase status
+
+| Phase | Feature | Status |
+|-------|---------|--------|
+| 1 | Extension scaffold (manifest, background, content, popup, options) | ✅ Complete |
+| 2 | Rule-based email classifier + minimizeable confirmation panel | ✅ Complete |
+| 3 | Local Qwen2.5-0.5B via Ollama as AI fallback for unclassified emails | ✅ Complete |
+| 4 | Deletion suggestions + day-29 trash reminder | 🔲 Next |
 
 ## Setup (load unpacked)
 
 1. Make sure you're in this folder: `email_clean`
-2. (Optional but recommended) Initialise a git repo:
-   ```
+2. Initialise a git repo (recommended):
+   ```powershell
    git init
    git add .
-   git commit -m "Phase 1: extension scaffold"
+   git commit -m "Initial commit"
    ```
 3. Open Chrome and go to `chrome://extensions`
 4. Enable **Developer mode** (toggle in the top-right)
@@ -30,11 +31,59 @@ Browser extension (Manifest V3) that organises and personalises your email.
 6. Open Gmail (`mail.google.com`) — the content script should log to the console
 7. Click the extension icon to open the popup and check status
 
-## Next phases
-- Phase 2: Rule-based email classifier + user confirmation UI
-- Phase 3: Optional local AI fallback with Qwen2.5-0.5B via Ollama
-- Phase 4: Deletion suggestions + day-29 trash reminder with `chrome.alarms`
-- Phase 5: UI polish, privacy audit, packaging
+## Using the classifier
+
+1. Open Gmail — the floating **Email Clean** panel appears on the right
+2. Each email shows a suggested category badge:
+   - **Blue** = rule-based match
+   - **Green** = AI match (Qwen2.5-0.5B via Ollama)
+3. Click **Confirm** or **Reject** per email, or **Confirm All** / **Reject All**
+4. Click **—** to minimize the panel to a floating "EC" button; click it again to restore
+5. Confirmed/rejected emails are saved and won't reappear
+
+## Enabling local AI (Phase 3)
+
+The extension uses your local Qwen2.5-0.5B model via Ollama for emails that rules can't classify.
+
+1. Install [Ollama](https://ollama.com) if you haven't already
+2. Pull the model:
+   ```powershell
+   ollama pull qwen2.5:0.5b
+   ```
+3. Verify it's running: `ollama list`
+4. Open the extension **Options** page and toggle **"Use local AI (Qwen2.5-0.5B via Ollama)"** ON
+5. Reload the extension at `chrome://extensions`
+
+AI results are cached locally so you don't re-call Ollama for the same email.
+
+## Options page
+
+Available settings:
+- **Use local AI** — enable/disable Qwen2.5-0.5B fallback (off by default)
+- **Deletion suggestion sensitivity** — low / medium / high (Phase 4)
+- **Day-29 trash reminder** — enable/disable notification (Phase 4)
+- **Categories** — view default categories (Phase 2)
 
 ## Privacy
-All processing runs locally by default. No email content is sent anywhere unless you explicitly enable an AI provider. The local Qwen model (if enabled) runs on your machine via Ollama.
+
+All processing runs locally by default. No email content is sent anywhere unless you explicitly enable the local AI via Ollama (which runs on your machine).
+
+## File structure
+
+```
+email_clean/
+├── manifest.json          # Extension manifest (Manifest V3)
+├── background.js          # Service worker — storage, messages, AI via Ollama, alarms
+├── content.js             # Content script — Gmail DOM extraction, classification panel
+├── popup.html/js          # Quick status popup
+├── options.html/js        # Settings page (AI toggle, sensitivity, reminder, categories)
+├── classify-panel*        # (injected into content.js in Phase 2+)
+├── rules.js               # Rule-based classification engine
+├── icons/                 # Extension icons (placeholder SVGs)
+├── README.md              # This file
+└── goal.txt               # Original goal
+```
+
+## Next phases
+
+- **Phase 4** — Deletion suggestions based on mail activity + day-29 trash reminder with `chrome.alarms`

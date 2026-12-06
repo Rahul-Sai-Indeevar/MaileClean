@@ -1,10 +1,11 @@
 /**
- * Email Clean — Content Script (Phase 2)
+ * Email Clean — Content Script (Phase 2 + Phase 3)
  * Runs in the context of mail.google.com (isolated world).
  *
  * Responsibilities:
  *  - Detect Gmail inbox
  *  - Extract email metadata with STABLE IDs
+ *  - Classify emails via rules (Phase 2) + local Qwen2.5-0.5B via Ollama (Phase 3)
  *  - Inject the classification panel directly into the page
  *  - Handle confirm/reject via chrome.storage
  *  - Report page state to background / popup
@@ -13,8 +14,13 @@
  */
 
 const HOST = 'mail.google.com';
+const OLLAMA_URL = 'http://localhost:11434/api/generate';
+const OLLAMA_MODEL = 'qwen2.5:0.5b';
+
 const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
+  AI_CACHE: 'email_clean_ai_cache',
+  SETTINGS: 'email_clean_settings',
 };
 
 function isGmail() {
@@ -28,10 +34,11 @@ if (!isGmail()) {
 let panelInjected = false;
 let panelMinimized = false;
 let confirmed = {};
+let aiCache = {};
+let settings = { useLocalAI: false };
 let currentUrl = location.href;
 
 // --- Stable email ID ---
-// Hash of sender + subject + date. Consistent across scans for the same email.
 function stableId(sender, subject, date) {
   const raw = (sender || '') + '||' + (subject || '') + '||' + (date || 0);
   let hash = 0;
@@ -74,12 +81,10 @@ function extractEmails() {
 
 function parseEmailRow(row) {
   try {
-    // Prefer Gmail's legacy message id
     let id = row.getAttribute('id') || row.dataset.legacyMessageId;
 
     const textContent = row.textContent || '';
 
-    // Sender: find the first email-like address in the row text
     let sender = '';
     const emailMatch = textContent.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
     if (emailMatch) {
@@ -89,17 +94,14 @@ function parseEmailRow(row) {
       sender = lines[0] || 'Unknown';
     }
 
-    // Subject
     let subject = '';
     const subjectEl = row.querySelector('.y6, .bog') || row.querySelector('span');
     if (subjectEl) subject = subjectEl.textContent.trim();
 
-    // Snippet
     let snippet = '';
     const snippetEl = row.querySelector('.y2, .xT');
     if (snippetEl) snippet = snippetEl.textContent.trim();
 
-    // Date
     let date = null;
     const dateEl = row.querySelector('.yP, .Wq, [data-timestamp]');
     if (dateEl) {
@@ -107,7 +109,6 @@ function parseEmailRow(row) {
       if (ts) date = parseInt(ts, 10);
     }
 
-    // Read/unread heuristic
     const unread = !row.classList.contains('zA') && row.querySelector('.wZ') === null;
 
     if (!id) {
@@ -120,22 +121,143 @@ function parseEmailRow(row) {
   }
 }
 
-// --- Classification rules ---
+// --- AI Classification (Phase 3) ---
 
-function classifyEmail(email) {
+async function loadAICache() {
+  const result = await chrome.storage.local.get(STORAGE_KEYS.AI_CACHE);
+  aiCache = result[STORAGE_KEYS.AI_CACHE] || {};
+}
+
+async function saveAICache() {
+  await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
+}
+
+async function classifyWithAI(email) {
+  if (!settings.useLocalAI) return null;
+
+  // Check cache first
+  if (aiCache[email.id]) {
+    return aiCache[email.id];
+  }
+
+  const prompt = `You are an email classifier. Classify the following email into exactly one of these categories:
+- Receipts & Invoices
+- Shipping & Delivery
+- Newsletters & Promotions
+- Social & Networking
+- Account & Security Updates
+- Other
+
+Respond with ONLY the category name, nothing else.
+
+From: ${email.sender}
+Subject: ${email.subject}
+Snippet: ${email.snippet}`;
+
+  try {
+    const response = await fetch(OLLAMA_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: OLLAMA_MODEL,
+        prompt,
+        stream: false,
+        temperature: 0.1,
+      }),
+    });
+
+    if (!response.ok) {
+      console.log('[Email Clean] Ollama API returned', response.status);
+      return null;
+    }
+
+    const data = await response.json();
+    const raw = (data.response || '').trim();
+
+    // Map Qwen's response to our category IDs
+    const categoryMap = {
+      'receipts & invoices': 'receipts',
+      'shipping & delivery': 'shipping',
+      'newsletters & promotions': 'newsletters',
+      'social & networking': 'social',
+      'account & security updates': 'updates',
+      'other': null,
+    };
+
+    const key = raw.toLowerCase();
+    const categoryId = categoryMap[key];
+
+    if (!categoryId) {
+      // Qwen returned something unexpected — treat as "Other" / no match
+      aiCache[email.id] = null;
+      await saveAICache();
+      return null;
+    }
+
+    const ruleMap = {
+      receipts: { name: 'Receipts & Invoices', ruleId: 'ai_receipts' },
+      shipping: { name: 'Shipping & Delivery', ruleId: 'ai_shipping' },
+      newsletters: { name: 'Newsletters & Promotions', ruleId: 'ai_newsletters' },
+      social: { name: 'Social & Networking', ruleId: 'ai_social' },
+      updates: { name: 'Account & Security Updates', ruleId: 'ai_updates' },
+    };
+
+    const suggestion = {
+      categoryId,
+      categoryName: ruleMap[categoryId].name,
+      confidence: 0.7,
+      ruleId: ruleMap[categoryId].ruleId,
+      fromAI: true,
+    };
+
+    aiCache[email.id] = suggestion;
+    await saveAICache();
+    console.log(`[Email Clean] AI classified: ${email.sender} → ${categoryName}`);
+    return suggestion;
+  } catch (e) {
+    console.log('[Email Clean] Ollama not reachable (is it running?):', e.message);
+    return null;
+  }
+}
+
+// --- Classification rules (Phase 2) ---
+
+const CATEGORY_MAP = {
+  receipts: 'Receipts & Invoices',
+  shipping: 'Shipping & Delivery',
+  newsletters: 'Newsletters & Promotions',
+  social: 'Social & Networking',
+  updates: 'Account & Security Updates',
+};
+
+function classifyRules(email) {
   const text = (email.subject + ' ' + email.sender + ' ' + email.snippet).toLowerCase();
   const rules = [
-    { id: 'receipts', name: 'Receipts & Invoices', k: ['invoice','receipt','order confirmation','payment received','billing','tax invoice'] },
-    { id: 'shipping', name: 'Shipping & Delivery', k: ['tracking','shipment','delivered','out for delivery','package','shipping confirmation'] },
-    { id: 'newsletters', name: 'Newsletters & Promotions', k: ['unsubscribe','newsletter','sale','discount','promo','coupon'] },
-    { id: 'social', name: 'Social & Networking', k: ['linkedin','twitter','facebook','instagram','connection request'] },
-    { id: 'updates', name: 'Account & Security Updates', k: ['password reset','security alert','sign-in','account verification'] },
+    { id: 'receipts', k: ['invoice','receipt','order confirmation','payment received','billing','tax invoice'] },
+    { id: 'shipping', k: ['tracking','shipment','delivered','out for delivery','package','shipping confirmation'] },
+    { id: 'newsletters', k: ['unsubscribe','newsletter','sale','discount','promo','coupon'] },
+    { id: 'social', k: ['linkedin','twitter','facebook','instagram','connection request'] },
+    { id: 'updates', k: ['password reset','security alert','sign-in','account verification'] },
   ];
   for (const r of rules) {
     if (r.k.some((key) => text.includes(key))) {
-      return { categoryId: r.id, categoryName: r.name, confidence: 0.8, ruleId: r.id };
+      return { categoryId: r.id, categoryName: CATEGORY_MAP[r.id], confidence: 0.8, ruleId: r.id, fromAI: false };
     }
   }
+  return null;
+}
+
+async function classifyEmail(email) {
+  // 1. Try rules first
+  const ruleResult = classifyRules(email);
+  if (ruleResult) return ruleResult;
+
+  // 2. Fall back to local AI (Qwen via Ollama)
+  if (settings.useLocalAI) {
+    const aiResult = await classifyWithAI(email);
+    if (aiResult) return aiResult;
+  }
+
   return null;
 }
 
@@ -232,9 +354,25 @@ function injectPanel() {
       border-radius: 12px;
       font-size: 11px;
       font-weight: 600;
+      margin-bottom: 6px;
+    }
+    #email-clean-panel .category-badge.rule {
       background: #e8f0fe;
       color: #1a73e8;
-      margin-bottom: 6px;
+    }
+    #email-clean-panel .category-badge.ai {
+      background: #e1f3e1;
+      color: #1e8e3e;
+    }
+    #email-clean-panel .category-badge.nomatch {
+      background: #ececec;
+      color: #5f6368;
+    }
+    #email-clean-panel .ai-tag {
+      font-size: 10px;
+      color: #1e8e3e;
+      font-weight: 600;
+      margin-left: 4px;
     }
     #email-clean-panel .email-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
     #email-clean-panel .btn-group { display: flex; gap: 6px; }
@@ -279,7 +417,6 @@ function minimizePanel() {
   panelMinimized = true;
   body.style.display = 'none';
 
-  // Shrink to a small floating toggle button
   panel.style.cssText = `
     position: fixed;
     top: 80px;
@@ -383,6 +520,11 @@ async function saveConfirmed() {
   await chrome.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: confirmed });
 }
 
+async function loadSettings() {
+  const result = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+  settings = result[STORAGE_KEYS.SETTINGS] || { useLocalAI: false };
+}
+
 async function confirmEmail(emailId, suggestion) {
   confirmed[emailId] = {
     categoryId: suggestion.categoryId,
@@ -390,6 +532,7 @@ async function confirmEmail(emailId, suggestion) {
     ruleId: suggestion.ruleId,
     confirmedAt: Date.now(),
     action: 'classified',
+    fromAI: suggestion.fromAI || false,
   };
   await saveConfirmed();
   renderPanel();
@@ -405,9 +548,10 @@ async function rejectEmail(emailId) {
 
 async function handleConfirmAll() {
   await loadConfirmed();
+  await loadAICache();
   const emails = extractEmails().filter((e) => !confirmed[e.id]);
   for (const email of emails) {
-    const suggestion = classifyEmail(email);
+    const suggestion = await classifyEmail(email);
     if (suggestion) await confirmEmail(email.id, suggestion);
   }
   renderPanel();
@@ -444,13 +588,17 @@ function renderPanel() {
   actions.style.display = 'flex';
   list.innerHTML = '';
 
-  pending.forEach((email) => {
-    const suggestion = classifyEmail(email);
+  pending.forEach(async (email) => {
+    const suggestion = await classifyEmail(email);
     const card = document.createElement('div');
     card.className = 'email-card';
     card.dataset.emailId = email.id;
 
     const isConfirmed = !!confirmed[email.id];
+    const isAI = suggestion && suggestion.fromAI;
+    const badgeClass = isAI ? 'ai' : suggestion ? 'rule' : 'nomatch';
+    const badgeText = suggestion ? suggestion.categoryName : 'No match';
+    const aiTag = isAI ? '<span class="ai-tag">AI</span>' : '';
 
     card.innerHTML = `
       <div class="email-meta">
@@ -460,9 +608,7 @@ function renderPanel() {
         <div class="date">${formatDate(email.date)}</div>
       </div>
       <div class="email-actions">
-        ${suggestion
-          ? `<span class="category-badge">${escapeHtml(suggestion.categoryName)}</span>`
-          : `<span class="category-badge" style="background:#ececec;color:#5f6368;">No match</span>`}
+        <span class="category-badge ${badgeClass}">${escapeHtml(badgeText)}${aiTag}</span>
         <div class="btn-group">
           ${isConfirmed
             ? `<button class="confirm" disabled>Confirmed</button>`
@@ -481,7 +627,7 @@ function renderPanel() {
       const action = btn.dataset.action;
       const id = btn.dataset.id;
       if (action === 'confirm' && id) {
-        const suggestion = classifyEmail(email);
+        const suggestion = await classifyEmail(email);
         if (suggestion) await confirmEmail(id, suggestion);
       } else if (action === 'reject' && id) {
         await rejectEmail(id);
@@ -512,6 +658,8 @@ function reportState() {
 
 async function init() {
   await loadConfirmed();
+  await loadAICache();
+  await loadSettings();
   currentUrl = location.href;
   reportState();
 

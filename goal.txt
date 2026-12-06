@@ -1,0 +1,3 @@
+Goal - Build my very own browser extension
+Description - Email organiser and personalizer. Automatically detects and classifies mails, creates categories (ask user before confirming), if inbox is getting full it detects which mails can be deleted based on user mail activity and suggests the user to move to trash. Since trash will be permanently deleted after 30 days, it should remind the user to once check if there are any important mails in the trash on the 29th day.
+Doubts - Should I use an AI model classifying/identifying mails ? I have a local model Qwen2.5-0.5B Instruct.

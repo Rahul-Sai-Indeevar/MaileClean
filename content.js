@@ -27,6 +27,7 @@ if (!isGmail()) {
 
 let panelInjected = false;
 let confirmed = {};
+let currentUrl = location.href;
 
 // --- Stable email ID ---
 // Hash of sender + subject + date. Consistent across scans for the same email.
@@ -67,7 +68,6 @@ function extractEmails() {
     }
   }
 
-  console.log(`[Email Clean] Extracted ${emails.length} emails using selector scan`);
   return emails;
 }
 
@@ -306,7 +306,7 @@ async function rejectEmail(emailId) {
 }
 
 async function handleConfirmAll() {
-  await loadConfirmed(); // refresh from storage
+  await loadConfirmed();
   const emails = extractEmails().filter((e) => !confirmed[e.id]);
   for (const email of emails) {
     const suggestion = classifyEmail(email);
@@ -413,6 +413,7 @@ function reportState() {
 
 async function init() {
   await loadConfirmed();
+  currentUrl = location.href;
   reportState();
 
   const inbox = document.querySelector('div[role="main"]');
@@ -424,17 +425,20 @@ async function init() {
 
 init();
 
-// Re-scan when Gmail navigates between views (SPA)
-// Panel can always be reopened — no manual-close lock
+// Re-inject panel only when Gmail navigates to a new URL (inbox <-> sent <-> drafts, etc.)
+// NOT on every DOM mutation — Gmail's DOM changes constantly and would re-inject the panel
 const observer = new MutationObserver(() => {
-  const inbox = document.querySelector('div[role="main"]');
-  if (inbox && !panelInjected) {
-    injectPanel();
-    renderPanel();
-    reportState();
-  }
-  if (!inbox && panelInjected) {
-    removePanel();
+  if (location.href !== currentUrl) {
+    currentUrl = location.href;
+    const inbox = document.querySelector('div[role="main"]');
+    if (inbox && !panelInjected) {
+      injectPanel();
+      renderPanel();
+      reportState();
+    }
+    if (!inbox && panelInjected) {
+      removePanel();
+    }
   }
 });
 

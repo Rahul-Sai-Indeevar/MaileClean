@@ -26,6 +26,7 @@ if (!isGmail()) {
 }
 
 let panelInjected = false;
+let panelMinimized = false;
 let confirmed = {};
 let currentUrl = location.href;
 
@@ -185,18 +186,23 @@ function injectPanel() {
         <div style="font-size: 16px; font-weight: 600;">Email Clean</div>
         <div id="ec-count" style="font-size: 13px; color: #5f6368;">0 emails to classify</div>
       </div>
-      <button id="ec-close" style="background: none; border: none; font-size: 20px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">×</button>
+      <div style="display: flex; gap: 4px;">
+        <button id="ec-minimize" style="background: none; border: none; font-size: 18px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">—</button>
+        <button id="ec-close" style="background: none; border: none; font-size: 20px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">×</button>
+      </div>
     </div>
-    <div style="padding: 12px 16px; font-size: 13px; color: #5f6368;">
-      Review and confirm suggested categories before they're applied.
-    </div>
-    <div id="ec-list" style="padding: 0 16px 12px; overflow-y: auto; max-height: 400px;"></div>
-    <div id="ec-actions" style="display: none; padding: 12px 16px; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
-      <button id="ec-confirm-all">Confirm All</button>
-      <button id="ec-reject-all">Reject All</button>
-    </div>
-    <div style="padding: 12px 16px; font-size: 12px; color: #5f6368; border-top: 1px solid #dadce0;">
-      Categories are applied only after you confirm. Trash/deletion comes in Phase 4.
+    <div id="ec-body" style="padding: 12px 16px;">
+      <div style="font-size: 13px; color: #5f6368; margin-bottom: 8px;">
+        Review and confirm suggested categories before they're applied.
+      </div>
+      <div id="ec-list" style="padding: 0 0 12px; overflow-y: auto; max-height: 400px;"></div>
+      <div id="ec-actions" style="display: none; padding: 12px 0 0; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
+        <button id="ec-confirm-all">Confirm All</button>
+        <button id="ec-reject-all">Reject All</button>
+      </div>
+      <div style="padding: 12px 0 0; font-size: 12px; color: #5f6368; border-top: 1px solid #dadce0;">
+        Categories are applied only after you confirm. Trash/deletion comes in Phase 4.
+      </div>
     </div>
   `;
 
@@ -258,10 +264,101 @@ function injectPanel() {
   document.head.appendChild(style);
 
   document.getElementById('ec-close').addEventListener('click', removePanel);
+  document.getElementById('ec-minimize').addEventListener('click', minimizePanel);
   document.getElementById('ec-confirm-all').addEventListener('click', handleConfirmAll);
   document.getElementById('ec-reject-all').addEventListener('click', handleRejectAll);
 
   console.log('[Email Clean] Classification panel injected');
+}
+
+function minimizePanel() {
+  const panel = document.getElementById('email-clean-panel');
+  const body = document.getElementById('ec-body');
+  if (!panel || !body) return;
+
+  panelMinimized = true;
+  body.style.display = 'none';
+
+  // Shrink to a small floating toggle button
+  panel.style.cssText = `
+    position: fixed;
+    top: 80px;
+    right: 20px;
+    width: 44px;
+    height: 44px;
+    background: #1a73e8;
+    border-radius: 12px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+    z-index: 2147483647;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    overflow: hidden;
+  `;
+  panel.innerHTML = `
+    <div id="ec-restore" style="font-size: 16px; color: #fff; font-weight: 700;">EC</div>
+  `;
+  document.getElementById('ec-restore').addEventListener('click', restorePanel);
+}
+
+function restorePanel() {
+  const panel = document.getElementById('email-clean-panel');
+  const body = document.getElementById('ec-body');
+  if (!panel || !body) return;
+
+  panelMinimized = false;
+  body.style.display = 'block';
+
+  panel.style.cssText = `
+    position: fixed;
+    top: 80px;
+    right: 20px;
+    width: 440px;
+    max-height: 75vh;
+    background: #fff;
+    border: 1px solid #dadce0;
+    border-radius: 12px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.25);
+    z-index: 2147483647;
+    display: flex;
+    flex-direction: column;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  `;
+
+  panel.innerHTML = `
+    <div style="padding: 16px; border-bottom: 1px solid #dadce0; display: flex; justify-content: space-between; align-items: center;">
+      <div>
+        <div style="font-size: 16px; font-weight: 600;">Email Clean</div>
+        <div id="ec-count" style="font-size: 13px; color: #5f6368;">0 emails to classify</div>
+      </div>
+      <div style="display: flex; gap: 4px;">
+        <button id="ec-minimize" style="background: none; border: none; font-size: 18px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">—</button>
+        <button id="ec-close" style="background: none; border: none; font-size: 20px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">×</button>
+      </div>
+    </div>
+    <div id="ec-body" style="padding: 12px 16px;">
+      <div style="font-size: 13px; color: #5f6368; margin-bottom: 8px;">
+        Review and confirm suggested categories before they're applied.
+      </div>
+      <div id="ec-list" style="padding: 0 0 12px; overflow-y: auto; max-height: 400px;"></div>
+      <div id="ec-actions" style="display: none; padding: 12px 0 0; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
+        <button id="ec-confirm-all">Confirm All</button>
+        <button id="ec-reject-all">Reject All</button>
+      </div>
+      <div style="padding: 12px 0 0; font-size: 12px; color: #5f6368; border-top: 1px solid #dadce0;">
+        Categories are applied only after you confirm. Trash/deletion comes in Phase 4.
+      </div>
+    </div>
+  `;
+
+  document.getElementById('ec-close').addEventListener('click', removePanel);
+  document.getElementById('ec-minimize').addEventListener('click', minimizePanel);
+  document.getElementById('ec-confirm-all').addEventListener('click', handleConfirmAll);
+  document.getElementById('ec-reject-all').addEventListener('click', handleRejectAll);
+
+  renderPanel();
 }
 
 function removePanel() {
@@ -269,6 +366,7 @@ function removePanel() {
   if (panel) {
     panel.remove();
     panelInjected = false;
+    panelMinimized = false;
   }
   const style = document.querySelector('style');
   if (style && style.textContent && style.textContent.includes('email-clean-panel .email-card')) {
@@ -325,6 +423,7 @@ async function handleRejectAll() {
 }
 
 function renderPanel() {
+  if (panelMinimized) return;
   const list = document.getElementById('ec-list');
   const countEl = document.getElementById('ec-count');
   const actions = document.getElementById('ec-actions');
@@ -432,8 +531,12 @@ const observer = new MutationObserver(() => {
     currentUrl = location.href;
     const inbox = document.querySelector('div[role="main"]');
     if (inbox && !panelInjected) {
-      injectPanel();
-      renderPanel();
+      if (panelMinimized) {
+        minimizePanel();
+      } else {
+        injectPanel();
+        renderPanel();
+      }
       reportState();
     }
     if (!inbox && panelInjected) {

@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Email Clean — Classify</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      width: 420px;
+      max-height: 90vh;
+      overflow-y: auto;
+      color: #202124;
+      background: #fff;
+      padding: 16px;
+    }
+    h1 { font-size: 18px; margin-bottom: 12px; letter-spacing: -0.2px; }
+    .subtitle { font-size: 13px; color: #5f6368; margin-bottom: 16px; }
+    .email-card {
+      border: 1px solid #dadce0;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 10px;
+      background: #f8f9fa;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+    .email-meta { flex: 1; }
+    .sender { font-weight: 600; font-size: 14px; color: #202124; }
+    .subject { font-size: 13px; color: #3c4043; margin: 2px 0 4px; }
+    .snippet { font-size: 12px; color: #5f6368; margin-bottom: 6px; }
+    .date { font-size: 11px; color: #9aa0a6; }
+    .category-badge {
+      display: inline-block;
+      padding: 4px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #e8f0fe;
+      color: #1a73e8;
+      margin-bottom: 6px;
+    }
+    .btn-group { display: flex; gap: 6px; margin-top: 6px; }
+    button {
+      padding: 6px 12px;
+      border: 1px solid #dadce0;
+      border-radius: 6px;
+      background: #fff;
+      color: #202124;
+      font-size: 12px;
+      cursor: pointer;
+      min-width: 70px;
+    }
+    button:hover { background: #f8f9fa; border-color: #ccc; }
+    button.confirm {
+      background: #1a73e8;
+      color: #fff;
+      border-color: #1a73e8;
+    }
+    button.confirm:hover { background: #1557b0; }
+    button.reject { color: #d93025; }
+    button.reject:hover { background: #fce8e6; }
+    .empty { text-align: center; color: #5f6368; padding: 20px; font-size: 14px; }
+    .actions {
+      border-top: 1px solid #dadce0;
+      padding-top: 12px;
+      margin-top: 16px;
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+    button.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; padding: 8px 16px; }
+    button.primary:hover { background: #1557b0; }
+    .close { position: absolute; top: 8px; right: 8px; background: none; border: none; font-size: 18px; cursor: pointer; color: #5f6368; }
+    .close:hover { color: #202124; }
+    .overlay {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0,0,0,0.3);
+      z-index: 10000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .panel {
+      position: relative;
+      background: #fff;
+      border-radius: 12px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+      width: 440px;
+      max-height: 85vh;
+      overflow-y: auto;
+      animation: slideIn 0.2s ease;
+    }
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(-20px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .header { padding: 16px; border-bottom: 1px solid #dadce0; display: flex; justify-content: space-between; align-items: center; }
+    .header h2 { font-size: 16px; }
+    .count { font-size: 13px; color: #5f6368; }
+  </style>
+</head>
+<body>
+  <div class="overlay" id="overlay"></div>
+  <div class="panel">
+    <div class="header">
+      <div>
+        <h2>Email Clean</h2>
+        <div class="count" id="count">0 emails to classify</div>
+      </div>
+      <button class="close" id="btnClose">×</button>
+    </div>
+
+    <div class="subtitle" id="subtitle">
+      Review and confirm suggested categories before they're applied.
+    </div>
+
+    <div id="emailList">
+      <!-- injected by JS -->
+    </div>
+
+    <div class="actions" id="actions" style="display:none;">
+      <button id="btnConfirmAll">Confirm All</button>
+      <button id="btnRejectAll">Reject All</button>
+    </div>
+
+    <div style="padding: 16px; font-size: 12px; color: #5f6368; border-top: 1px solid #dadce0;">
+      Categories are applied only after you confirm. AI classification coming in Phase 3.
+    </div>
+  </div>
+
+  <script src="classify-panel.js"></script>
+</body>
+</html>

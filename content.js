@@ -4,10 +4,13 @@
  *
  * Responsibilities:
  *  - Detect Gmail inbox
- *  - Extract email metadata (sender, subject, snippet, date, unread)
+ *  - Extract email metadata (sender, subject, snippet, date, unread) with STABLE IDs
  *  - Inject the classification panel directly into the page (no iframe)
  *  - Handle confirm/reject via chrome.storage
  *  - Report page state to background / popup
+ *
+ * NOTE: Phase 2 only CLASSIFIES emails (adds category labels). It does NOT
+ * move emails to trash. Trash/deletion functionality comes in Phase 4.
  */
 
 const HOST = 'mail.google.com';
@@ -25,6 +28,20 @@ if (!isGmail()) {
 
 let panelInjected = false;
 let confirmed = {};
+let panelManuallyClosed = false; // prevent auto-re-inject after user closes
+
+// --- Stable email ID ---
+// Gmail row IDs are dynamic. Build a stable ID from sender + subject + date.
+function stableId(sender, subject, date) {
+  const raw = (sender || '') + '||' + (subject || '') + '||' + (date || 0);
+  let hash = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const chr = raw.charCodeAt(i);
+    hash = (hash << 5) - hash + chr;
+    hash |= 0;
+  }
+  return 'ec_' + Math.abs(hash).toString(36);
+}
 
 // --- Gmail email extraction ---
 
@@ -32,7 +49,6 @@ function extractEmails() {
   const emails = [];
   const seen = new Set();
 
-  // Gmail uses dynamic class names. Try multiple selectors for conversation rows.
   const rowSelectors = [
     'tr.zA', 'tr.zE', 'div.zA', 'div.yK',
     'tr[role="row"]', 'div[role="row"]',
@@ -61,11 +77,18 @@ function extractEmails() {
 
 function parseEmailRow(row) {
   try {
-    const id = row.getAttribute('id') || row.dataset.legacyMessageId || Math.random().toString(36).slice(2);
+    // Prefer Gmail's legacy message id if present
+    let id = row.getAttribute('id') || row.dataset.legacyMessageId;
 
-    // Sender: look for email address pattern in the row text
     let sender = '';
+    let subject = '';
+    let snippet = '';
+    let date = null;
+    let unread = false;
+
     const textContent = row.textContent || '';
+
+    // Sender: look for email address pattern
     const emailMatch = textContent.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
     if (emailMatch) {
       sender = emailMatch[0];
@@ -75,17 +98,14 @@ function parseEmailRow(row) {
     }
 
     // Subject
-    let subject = '';
     const subjectEl = row.querySelector('.y6, .bog') || row.querySelector('span');
     if (subjectEl) subject = subjectEl.textContent.trim();
 
     // Snippet
-    let snippet = '';
     const snippetEl = row.querySelector('.y2, .xT');
     if (snippetEl) snippet = snippetEl.textContent.trim();
 
     // Date
-    let date = null;
     const dateEl = row.querySelector('.yP, .Wq, [data-timestamp]');
     if (dateEl) {
       const ts = dateEl.getAttribute('data-timestamp');
@@ -93,7 +113,12 @@ function parseEmailRow(row) {
     }
 
     // Read/unread heuristic
-    const unread = !row.classList.contains('zA') && row.querySelector('.wZ') === null;
+    unread = !row.classList.contains('zA') && row.querySelector('.wZ') === null;
+
+    // Build stable id if none available
+    if (!id) {
+      id = stableId(sender, subject, date);
+    }
 
     return { id, sender, subject, snippet, date, unread };
   } catch (e) {
@@ -101,7 +126,7 @@ function parseEmailRow(row) {
   }
 }
 
-// --- Classification rules (inline, mirrored from rules.js) ---
+// --- Classification rules ---
 
 function classifyEmail(email) {
   const text = (email.subject + ' ' + email.sender + ' ' + email.snippet).toLowerCase();
@@ -178,7 +203,7 @@ function injectPanel() {
       <button id="ec-reject-all">Reject All</button>
     </div>
     <div style="padding: 12px 16px; font-size: 12px; color: #5f6368; border-top: 1px solid #dadce0;">
-      Categories are applied only after you confirm. AI classification coming in Phase 3.
+      Categories are applied only after you confirm. Trash/deletion comes in Phase 4.
     </div>
   `;
 
@@ -253,8 +278,8 @@ function removePanel() {
   if (panel) {
     panel.remove();
     panelInjected = false;
+    panelManuallyClosed = true; // stop auto-re-inject
   }
-  // Remove style tag
   const style = document.querySelector('style');
   if (style && style.textContent && style.textContent.includes('email-clean-panel .email-card')) {
     style.remove();
@@ -276,6 +301,7 @@ async function confirmEmail(emailId, suggestion) {
     categoryName: suggestion.categoryName,
     ruleId: suggestion.ruleId,
     confirmedAt: Date.now(),
+    action: 'classified', // Phase 2 only classifies; Phase 4 will handle trash
   };
   await saveConfirmed();
   renderPanel();
@@ -283,7 +309,7 @@ async function confirmEmail(emailId, suggestion) {
 
 async function rejectEmail(emailId) {
   if (!confirmed[emailId]) {
-    confirmed[emailId] = { rejected: true, rejectedAt: Date.now() };
+    confirmed[emailId] = { rejected: true, rejectedAt: Date.now(), action: 'rejected' };
     await saveConfirmed();
   }
   renderPanel();
@@ -405,7 +431,8 @@ async function init() {
   await loadConfirmed();
   reportState();
 
-  if (document.querySelector('div[role="main"]')) {
+  const inbox = document.querySelector('div[role="main"]');
+  if (inbox && !panelInjected && !panelManuallyClosed) {
     injectPanel();
     renderPanel();
   }
@@ -414,15 +441,17 @@ async function init() {
 init();
 
 // Re-scan when Gmail navigates between views (SPA)
+// Only re-inject if panel wasn't manually closed by user
 const observer = new MutationObserver(() => {
   const inbox = document.querySelector('div[role="main"]');
-  if (inbox && !panelInjected) {
+  if (inbox && !panelInjected && !panelManuallyClosed) {
     injectPanel();
     renderPanel();
     reportState();
   }
   if (!inbox && panelInjected) {
     removePanel();
+    panelManuallyClosed = false; // reset when leaving Gmail view
   }
 });
 

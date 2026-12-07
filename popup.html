@@ -11,6 +11,7 @@
       width: 340px;
       padding: 16px;
       color: #202124;
+      color-scheme: light dark;
     }
     h1 { font-size: 18px; margin: 0 0 12px; letter-spacing: -0.2px; }
     .status {
@@ -44,6 +45,20 @@
     a { color: #1a73e8; text-decoration: none; font-size: 13px; }
     a:hover { text-decoration: underline; }
     .hint { font-size: 12px; color: #5f6368; margin-top: 8px; }
+
+    @media (prefers-color-scheme: dark) {
+      body { background: #202124; color: #e8eaed; }
+      h1 { color: #e8eaed; }
+      .status { background: #292a2d; border-color: #3c4043; }
+      .status .ok { color: #81c995; }
+      .status .warn { color: #f28b82; }
+      button { background: #303134; color: #e8eaed; border-color: #5f6368; }
+      button:hover { background: #3c4043; }
+      button.primary { background: #8ab4f8; color: #202124; border-color: #8ab4f8; }
+      button.primary:hover { background: #aecbfa; }
+      a { color: #8ab4f8; }
+      .hint { color: #bdc1c6; }
+    }
   </style>
 </head>
 <body>
@@ -59,8 +74,8 @@
     <button id="btnOptions">Options</button>
   </div>
 
-  <p class="hint">Categories & AI classification come in Phase 2–3.</p>
-  <p class="hint">Trash reminder (day 29) comes in Phase 4.</p>
+  <p class="hint">Open Gmail to use the classification and cleanup panel.</p>
+  <p class="hint">AI model and trash reminders are configured in Options.</p>
 
   <script src="popup.js"></script>
 </body>

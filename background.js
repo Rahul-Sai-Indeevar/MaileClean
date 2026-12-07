@@ -13,7 +13,7 @@ const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
   ACTIVITY: 'email_clean_activity',
   SETTINGS: 'email_clean_settings',
-  AI_CACHE: 'email_clean_ai_cache_v6',
+  AI_CACHE: 'email_clean_ai_cache_v7',
   TRASH: 'email_clean_trash',
 };
 
@@ -31,6 +31,7 @@ const DEFAULT_SETTINGS = {
   useLocalAI: false,
   deletionSensitivity: 'medium', // low | medium | high
   reminderEnabled: true,
+  aiModel: 'qwen2.5:0.5b',
 };
 
 // --- Ollama Origin fix ---
@@ -194,13 +195,17 @@ async function classifyWithAI(email) {
   const s = settings[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
   if (!s.useLocalAI) return { suggestion: null, status: 'disabled' };
 
+  const model = (s.aiModel || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
+  // Include the model in the cache key so switching models re-classifies.
+  const cacheKey = `${model}::${email.id}`;
+
   const cache = await chrome.storage.local.get(STORAGE_KEYS.AI_CACHE);
   const aiCache = cache[STORAGE_KEYS.AI_CACHE] || {};
-  if (email.id in aiCache) {
-    return { suggestion: aiCache[email.id], status: aiCache[email.id] ? 'cached' : 'cached-null' };
+  if (cacheKey in aiCache) {
+    return { suggestion: aiCache[cacheKey], status: aiCache[cacheKey] ? 'cached' : 'cached-null' };
   }
 
-  if (aiInflight.has(email.id)) return aiInflight.get(email.id);
+  if (aiInflight.has(cacheKey)) return aiInflight.get(cacheKey);
 
   const from = email.senderEmail ? `${email.sender} <${email.senderEmail}>` : email.sender;
   const prompt = `Classify this email into exactly one category: Receipts & Invoices, Shipping & Delivery, Newsletters & Promotions, Social & Networking, Account & Security Updates, Personal & Academic, or Other. Reply with ONLY the category name.
@@ -213,7 +218,7 @@ Category:`;
   const promise = enqueueAI(async () => {
     try {
       const response = await fetchOllama({
-        model: OLLAMA_MODEL,
+        model,
         prompt,
         stream: false,
         temperature: 0.1,
@@ -238,12 +243,12 @@ Category:`;
             ruleId: CATEGORY_ID_MAP[fbId].ruleId,
             fromAI: true,
           };
-          aiCache[email.id] = fbSuggestion;
+          aiCache[cacheKey] = fbSuggestion;
           await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
           console.log(`[Email Clean] AI fallback: ${email.sender} → ${fbId}`);
           return { suggestion: fbSuggestion, status: 'fallback', raw };
         }
-        aiCache[email.id] = null;
+        aiCache[cacheKey] = null;
         await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
         return { suggestion: null, status: 'other', raw };
       }
@@ -256,7 +261,7 @@ Category:`;
         fromAI: true,
       };
 
-      aiCache[email.id] = suggestion;
+      aiCache[cacheKey] = suggestion;
       await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
       console.log(`[Email Clean] AI classified: ${email.sender} → ${categoryId}`);
       return { suggestion, status: 'ok', raw };
@@ -266,24 +271,27 @@ Category:`;
     }
   });
 
-  aiInflight.set(email.id, promise);
+  aiInflight.set(cacheKey, promise);
   try {
     return await promise;
   } finally {
-    aiInflight.delete(email.id);
+    aiInflight.delete(cacheKey);
   }
 }
 
 // Lightweight health check used by the options page "Test AI" button.
 async function pingAI() {
   try {
+    const stored = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+    const s = stored[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
+    const model = (s.aiModel || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
     const response = await fetchOllama(
-      { model: OLLAMA_MODEL, prompt: 'Reply with exactly: OK', stream: false, temperature: 0 },
+      { model, prompt: 'Reply with exactly: OK', stream: false, temperature: 0 },
       15000
     );
     if (!response.ok) return { ok: false, error: `HTTP ${response.status}` };
     const data = await response.json();
-    return { ok: true, raw: (data.response || '').trim() };
+    return { ok: true, raw: (data.response || '').trim(), model };
   } catch (e) {
     return { ok: false, error: e.message };
   }

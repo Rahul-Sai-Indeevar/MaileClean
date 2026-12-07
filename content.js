@@ -32,7 +32,7 @@ let panelMinimized = false;
 let activeTab = 'classify';
 let confirmed = {};
 let trash = {};
-let settings = { useLocalAI: false, deletionSensitivity: 'medium', reminderEnabled: true };
+let settings = { useLocalAI: false, deletionSensitivity: 'medium', reminderEnabled: true, aiModel: 'qwen2.5:0.5b' };
 let currentUrl = location.href;
 
 let rowMap = new Map();          // id -> Gmail row element (current DOM)
@@ -436,6 +436,19 @@ function buildPanelHTML() {
 
 function panelStyles() {
   return `
+    #email-clean-panel {
+      --ec-bg: #ffffff;
+      --ec-border: #dadce0;
+      --ec-shadow: 0 8px 32px rgba(0,0,0,0.25);
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      #email-clean-panel {
+        --ec-bg: #202124;
+        --ec-border: #3c4043;
+        --ec-shadow: 0 8px 32px rgba(0,0,0,0.6);
+      }
+    }
     #email-clean-panel button { font-family: inherit; }
     #email-clean-panel .ec-header {
       padding: 14px 16px; border-bottom: 1px solid #e0e0e0;
@@ -444,6 +457,9 @@ function panelStyles() {
     #email-clean-panel .ec-title { font-size: 16px; font-weight: 700; letter-spacing: -0.2px; }
     #email-clean-panel .ec-sub { font-size: 12.5px; color: #5f6368; margin-top: 2px; }
     #email-clean-panel .ec-ai { font-size: 11px; color: #9aa0a6; margin-top: 4px; }
+    #email-clean-panel .ec-ai.state-off { color: #9aa0a6; }
+    #email-clean-panel .ec-ai.state-error { color: #d93025; }
+    #email-clean-panel .ec-ai.state-on { color: #1e8e3e; }
     #email-clean-panel .ec-icon-row { display: flex; gap: 2px; align-items: center; }
     #email-clean-panel .ec-icon {
       background: none; border: none; font-size: 17px; line-height: 1;
@@ -511,6 +527,8 @@ function panelStyles() {
       width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0; user-select: none;
       display: flex; align-items: center; justify-content: center;
       font-size: 14px; font-weight: 700;
+      background: hsl(var(--h, 210), 60%, 92%);
+      color: hsl(var(--h, 210), 45%, 35%);
     }
     #email-clean-panel .email-main { flex: 1; min-width: 0; }
     #email-clean-panel .email-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
@@ -569,6 +587,72 @@ function panelStyles() {
     }
     #ec-toast.success { background: #1e8e3e; }
     #ec-toast.error { background: #c5221f; }
+
+    #email-clean-panel .ec-list { scrollbar-width: thin; }
+    #email-clean-panel .ec-list::-webkit-scrollbar { width: 8px; }
+    #email-clean-panel .ec-list::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+
+    @media (prefers-color-scheme: dark) {
+      #email-clean-panel { background: var(--ec-bg); color: #e8eaed; }
+      #email-clean-panel .ec-header,
+      #email-clean-panel .ec-tabs,
+      #email-clean-panel .ec-actions,
+      #email-clean-panel .ec-footer { border-color: #3c4043; }
+      #email-clean-panel .ec-title { color: #e8eaed; }
+      #email-clean-panel .ec-sub,
+      #email-clean-panel .ec-hint,
+      #email-clean-panel .ec-selected,
+      #email-clean-panel .ec-footer,
+      #email-clean-panel .ec-ai { color: #bdc1c6; }
+      #email-clean-panel .ec-ai.state-off { color: #9aa0a6; }
+      #email-clean-panel .ec-ai.state-error { color: #f28b82; }
+      #email-clean-panel .ec-ai.state-on { color: #81c995; }
+      #email-clean-panel .ec-icon { color: #bdc1c6; }
+      #email-clean-panel .ec-icon:hover { background: #3c4043; color: #e8eaed; }
+      #email-clean-panel .ec-tab { color: #bdc1c6; }
+      #email-clean-panel .ec-tab.active { color: #8ab4f8; border-bottom-color: #8ab4f8; }
+      #email-clean-panel .ec-check { color: #dadce0; }
+      #email-clean-panel button { background: #303134; color: #e8eaed; border-color: #5f6368; }
+      #email-clean-panel button:hover { background: #3c4043; border-color: #5f6368; }
+      #email-clean-panel button.ec-primary,
+      #email-clean-panel #ec-confirm-all { background: #8ab4f8; color: #202124; border-color: #8ab4f8; }
+      #email-clean-panel button.ec-primary:hover,
+      #email-clean-panel #ec-confirm-all:hover { background: #aecbfa; }
+      #email-clean-panel button.ec-secondary { background: #303134; color: #e8eaed; }
+      #email-clean-panel button.ec-danger { background: #303134; color: #f28b82; border-color: #5c2b29; }
+      #email-clean-panel button.ec-danger:hover { background: #3c4043; }
+      #email-clean-panel button.ec-danger:disabled { background: #292a2d; color: #80868b; border-color: #3c4043; }
+      #email-clean-panel .email-card { background: #292a2d; border-color: #3c4043; }
+      #email-clean-panel .email-card:hover { border-color: #5f6368; box-shadow: 0 2px 10px rgba(0,0,0,.4); }
+      #email-clean-panel .sender { color: #e8eaed; }
+      #email-clean-panel .subject { color: #dadce0; }
+      #email-clean-panel .addr,
+      #email-clean-panel .date,
+      #email-clean-panel .empty { color: #9aa0a6; }
+      #email-clean-panel .snippet { color: #bdc1c6; }
+      #email-clean-panel .avatar {
+        background: hsl(var(--h, 210), 35%, 26%);
+        color: hsl(var(--h, 210), 72%, 82%);
+      }
+      #email-clean-panel .category-badge.rule { background: #1f3a5f; color: #8ab4f8; }
+      #email-clean-panel .category-badge.ai { background: #1e3a24; color: #81c995; }
+      #email-clean-panel .category-badge.personal { background: #4a3a1a; color: #fdd663; }
+      #email-clean-panel .category-badge.nomatch { background: #3c4043; color: #bdc1c6; }
+      #email-clean-panel .category-badge.reason { background: #5c2b29; color: #f28b82; }
+      #email-clean-panel .ai-tag { color: #81c995; }
+      #email-clean-panel .email-bottom button { background: #303134; color: #e8eaed; border-color: #5f6368; }
+      #email-clean-panel .email-bottom button:hover { background: #3c4043; }
+      #email-clean-panel .email-bottom button.confirm { background: #8ab4f8; color: #202124; border-color: #8ab4f8; }
+      #email-clean-panel .email-bottom button.confirm:hover { background: #aecbfa; }
+      #email-clean-panel .email-bottom button.reject { color: #f28b82; }
+      #email-clean-panel .email-bottom button.reject:hover { background: #3c4043; }
+      #email-clean-panel .email-bottom button:disabled { background: #292a2d; color: #80868b; border-color: #3c4043; }
+      #email-clean-panel input[type="checkbox"] { accent-color: #8ab4f8; }
+      #email-clean-panel .ec-list::-webkit-scrollbar-thumb { background: #5f6368; }
+      #ec-toast { background: #3c4043; }
+      #ec-toast.success { background: #1e8e3e; }
+      #ec-toast.error { background: #c5221f; }
+    }
   `;
 }
 
@@ -581,8 +665,8 @@ function injectPanel() {
   panel.id = 'email-clean-panel';
   panel.style.cssText = `
     position: fixed; top: 80px; right: 20px; width: 460px; height: min(78vh, 680px);
-    background: #fff; border: 1px solid #dadce0; border-radius: 12px;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.25); z-index: 2147483647;
+    background: var(--ec-bg, #fff); border: 1px solid var(--ec-border, #dadce0); border-radius: 12px;
+    box-shadow: var(--ec-shadow, 0 8px 32px rgba(0,0,0,0.25)); z-index: 2147483647;
     display: flex; flex-direction: column;
     font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   `;
@@ -637,19 +721,21 @@ function wirePanelEvents() {
 function updateAIStatus() {
   const el = document.getElementById('ec-ai-status');
   if (!el) return;
+  el.classList.remove('state-off', 'state-error', 'state-on');
   if (!settings.useLocalAI) {
     el.textContent = 'AI off (enable in Options)';
-    el.style.color = '#9aa0a6';
+    el.classList.add('state-off');
   } else if (Date.now() < aiCooldownUntil) {
     el.textContent = 'AI unreachable — retrying soon';
-    el.style.color = '#d93025';
+    el.classList.add('state-error');
   } else {
-    el.textContent = 'AI on (Qwen2.5-0.5B)';
-    el.style.color = '#1e8e3e';
+    const model = (settings.aiModel || 'qwen2.5:0.5b').trim();
+    el.textContent = `AI on · ${model}`;
+    el.classList.add('state-on');
   }
 }
 
-function showView(view) {
+async function showView(view) {
   activeTab = view;
   const classifyView = document.getElementById('ec-view-classify');
   const cleanupView = document.getElementById('ec-view-cleanup');
@@ -657,13 +743,16 @@ function showView(view) {
   const tabCleanup = document.getElementById('ec-tab-cleanup');
   if (!classifyView || !cleanupView) return;
 
+  // Pick up settings changed in Options without a full page reload.
+  await loadSettings();
+
   classifyView.style.display = view === 'classify' ? 'flex' : 'none';
   cleanupView.style.display = view === 'cleanup' ? 'flex' : 'none';
   tabClassify.classList.toggle('active', view === 'classify');
   tabCleanup.classList.toggle('active', view === 'cleanup');
   updateAIStatus();
 
-  if (view === 'cleanup') renderCleanup();
+  if (view === 'cleanup') await renderCleanup();
   else renderPanel();
 }
 
@@ -692,8 +781,8 @@ function restorePanel() {
   panelMinimized = false;
   panel.style.cssText = `
     position: fixed; top: 80px; right: 20px; width: 460px; height: min(78vh, 680px);
-    background: #fff; border: 1px solid #dadce0; border-radius: 12px;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.25); z-index: 2147483647;
+    background: var(--ec-bg, #fff); border: 1px solid var(--ec-border, #dadce0); border-radius: 12px;
+    box-shadow: var(--ec-shadow, 0 8px 32px rgba(0,0,0,0.25)); z-index: 2147483647;
     display: flex; flex-direction: column;
     font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   `;
@@ -717,8 +806,15 @@ async function saveConfirmed() { await chrome.storage.local.set({ [STORAGE_KEYS.
 async function loadTrash() { trash = (await chrome.storage.local.get(STORAGE_KEYS.TRASH))[STORAGE_KEYS.TRASH] || {}; }
 async function saveTrash() { await chrome.storage.local.set({ [STORAGE_KEYS.TRASH]: trash }); }
 async function loadSettings() {
+  const previousModel = settings.aiModel || 'qwen2.5:0.5b';
   const r = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   settings = r[STORAGE_KEYS.SETTINGS] || settings;
+  const nextModel = settings.aiModel || 'qwen2.5:0.5b';
+  if (nextModel !== previousModel) {
+    // Drop this session's AI results so the new model is used.
+    aiMemo.clear();
+    aiLogged.clear();
+  }
 }
 async function loadRecentOpened() {
   const r = await chrome.storage.local.get('email_clean_activity');
@@ -845,7 +941,7 @@ function setCardContent(card, email, suggestion, analyzing) {
   const initial = (email.sender || '?').trim().charAt(0).toUpperCase() || '?';
   const hue = avatarHue(email.sender || '');
   card.innerHTML = `
-    <div class="avatar" style="background: hsl(${hue}, 60%, 92%); color: hsl(${hue}, 45%, 35%);">${escapeHtml(initial)}</div>
+    <div class="avatar" style="--h: ${hue};">${escapeHtml(initial)}</div>
     <div class="email-main">
       <div class="email-top">
         <span class="sender">${escapeHtml(email.sender)}</span>
@@ -1208,7 +1304,6 @@ async function init() {
   const inbox = document.querySelector('div[role="main"]');
   if (inbox && !panelInjected) {
     injectPanel();
-    showView('classify');
   }
 }
 

@@ -12,6 +12,7 @@
       padding: 24px;
       color: #202124;
       line-height: 1.5;
+      color-scheme: light dark;
     }
     h1 { font-size: 22px; margin: 0 0 8px; }
     h2 { font-size: 16px; margin: 24px 0 12px; color: #3c4043; border-bottom: 1px solid #dadce0; padding-bottom: 6px; }
@@ -47,8 +48,31 @@
     button.secondary:hover { background: #f8f9fa; }
     .saved { color: #1e8e3e; font-size: 13px; margin-top: 6px; display: none; }
     .hint { font-size: 12px; color: #5f6368; margin-top: 4px; }
+    .hint.ok { color: #1e8e3e; }
+    .hint.error { color: #d93025; }
     ul { padding-left: 20px; margin: 8px 0; }
     li { margin-bottom: 6px; font-size: 14px; }
+
+    @media (prefers-color-scheme: dark) {
+      html { background: #202124; }
+      body { background: #202124; color: #e8eaed; }
+      h1 { color: #e8eaed; }
+      h2 { color: #dadce0; border-bottom-color: #3c4043; }
+      .section { background: #292a2d; border-color: #3c4043; }
+      select, input[type="text"] {
+        background: #303134; color: #e8eaed; border-color: #5f6368;
+      }
+      button { background: #8ab4f8; color: #202124; border-color: #8ab4f8; }
+      button:hover { background: #aecbfa; }
+      button.secondary { background: #303134; color: #e8eaed; border-color: #5f6368; }
+      button.secondary:hover { background: #3c4043; }
+      .saved { color: #81c995; }
+      .hint { color: #bdc1c6; }
+      .hint.ok { color: #81c995; }
+      .hint.error { color: #f28b82; }
+      li { color: #e8eaed; }
+      code { background: #3c4043; color: #e8eaed; padding: 1px 4px; border-radius: 4px; }
+    }
   </style>
 </head>
 <body>
@@ -58,9 +82,15 @@
     <h2>General</h2>
     <div class="row">
       <input type="checkbox" id="toggleAI" />
-      <label for="toggleAI">Use local AI (Qwen2.5-0.5B via Ollama) for uncertain emails</label>
+      <label for="toggleAI">Use local AI (via Ollama) for uncertain emails</label>
     </div>
-    <p class="hint">Off by default. Requires Ollama running locally with `qwen2.5:0.5b` pulled. Wired up in Phase 3.</p>
+    <p class="hint">Off by default. Requires Ollama running locally with the model pulled (default: <code>qwen2.5:0.5b</code>).</p>
+
+    <div class="row" style="margin-top:12px;">
+      <label for="aiModel" style="margin:0; white-space:nowrap;">Model</label>
+      <input type="text" id="aiModel" placeholder="qwen2.5:0.5b" />
+    </div>
+    <p class="hint">Any model you've pulled in Ollama. For better accuracy try <code>qwen2.5:1.5b</code> — run <code>ollama pull qwen2.5:1.5b</code> first.</p>
 
     <div class="row" style="margin-top:12px;">
       <button type="button" id="btnTestAI" class="secondary">Test AI connection</button>
@@ -75,7 +105,6 @@
         <option value="high">High — more aggressive suggestions</option>
       </select>
     </div>
-    <p class="hint">Rules for deletable mail come in Phase 4.</p>
 
     <div class="row" style="margin-top:12px;">
       <input type="checkbox" id="toggleReminder" checked />
@@ -96,11 +125,6 @@
       <li>Personal &amp; academic</li>
       <li>Stale / old unread</li>
     </ul>
-    <div class="row">
-      <input type="text" id="newCategory" placeholder="Add a new category…" />
-      <button id="btnAddCategory">Add</button>
-    </div>
-    <p class="hint">Category confirmation UI comes in Phase 2.</p>
   </div>
 
   <div class="section">

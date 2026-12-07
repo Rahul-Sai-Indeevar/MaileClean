@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Email Clean",
-  "version": "1.0.0",
-  "description": "Email organiser and personalizer — classifies mail, suggests deletions, and reminds you to check trash before permanent deletion.",
+  "short_name": "Email Clean",
+  "version": "1.1.0",
+  "description": "Classify Gmail, confirm categories, suggest old mail for Trash, and get a day-29 reminder before permanent deletion.",
+  "author": "Rahul Sai Indeevar",
+  "homepage_url": "https://github.com/Rahul-Sai-Indeevar/MaileClean",
   "permissions": [
     "storage",
-    "tabs",
-    "activeTab",
     "alarms",
     "notifications",
     "declarativeNetRequest"

@@ -13,18 +13,14 @@ Browser extension (Manifest V3) that organises and personalises your email.
 |-------|---------|--------|
 | 1 | Extension scaffold (manifest, background, content, popup, options) | ✅ Complete |
 | 2 | Rule-based email classifier + minimizeable confirmation panel | ✅ Complete |
-| 3 | Local Qwen2.5-0.5B via Ollama as AI fallback for unclassified emails | ✅ Complete |
+| 3 | Local AI via Ollama (configurable model, default Qwen2.5-0.5B) | ✅ Complete |
 | 4 | Deletion suggestions + day-29 trash reminder | ✅ Complete |
+| 5 | System dark mode + configurable AI model | ✅ Complete |
 
 ## Setup (load unpacked)
 
 1. Make sure you're in this folder: `email_clean`
-2. Initialise a git repo (recommended):
-   ```powershell
-   git init
-   git add .
-   git commit -m "Initial commit"
-   ```
+2. Clone the repo (or download the ZIP and extract it)
 3. Open Chrome and go to `chrome://extensions`
 4. Enable **Developer mode** (toggle in the top-right)
 5. Click **Load unpacked** and select this `email_clean` folder
@@ -36,27 +32,32 @@ Browser extension (Manifest V3) that organises and personalises your email.
 1. Open Gmail — the floating **Email Clean** panel appears on the right
 2. Each email shows a suggested category badge:
    - **Blue** = rule-based match
-   - **Green** = AI match (Qwen2.5-0.5B via Ollama)
+   - **Green** = AI match (local model via Ollama)
    - **Amber** = Personal & Academic (detected from academic/domain/name signals; never suggested for deletion)
 3. Click **Confirm** or **Reject** per email, or **Confirm All** / **Reject All**
 4. Emails with no confident match show **No match** and can be dismissed with **Dismiss**
 5. Click **—** to minimize the panel to a floating "EC" button; click it again to restore
 6. Confirmed/rejected emails are saved and won't reappear
+7. The panel and settings page follow your OS/browser **light or dark** color mode automatically
 
-## Enabling local AI (Phase 3)
+## Enabling local AI
 
-The extension uses your local Qwen2.5-0.5B model via Ollama for emails that rules can't classify.
+The extension can use a local Ollama model for emails that rules can't classify. The model is configurable.
 
 1. Install [Ollama](https://ollama.com) if you haven't already
-2. Pull the model:
+2. Pull the default model (or a larger one for better accuracy):
    ```powershell
    ollama pull qwen2.5:0.5b
+   # Optional, more accurate but slower:
+   ollama pull qwen2.5:1.5b
    ```
 3. Verify it's running: `ollama list`
-4. Open the extension **Options** page and toggle **"Use local AI (Qwen2.5-0.5B via Ollama)"** ON
-5. Reload the extension at `chrome://extensions`
+4. Open the extension **Options** page, select/toggle **"Use local AI (via Ollama)"** ON
+5. Set the **Model** field to a pulled model, e.g. `qwen2.5:0.5b` or `qwen2.5:1.5b`
+6. Click **Test AI connection**; you should see `Works — <model> replied: "OK"`
+7. Reload the extension at `chrome://extensions` or reload Gmail
 
-AI results are cached locally so you don't re-call Ollama for the same email.
+AI results are cached locally per model, so switching models re-classifies uncertain emails without reusing old answers.
 
 ### Troubleshooting AI
 
@@ -83,16 +84,21 @@ AI results are cached locally so you don't re-call Ollama for the same email.
 ## Options page
 
 Available settings:
-- **Use local AI** — enable/disable Qwen2.5-0.5B fallback (off by default)
-- **Test AI connection** — verifies the extension can reach Ollama
-- **Deletion suggestion sensitivity** — low / medium / high (Phase 4)
-- **Day-29 trash reminder** — enable/disable notification (Phase 4)
-- **Categories** — view default categories (Phase 2)
+- **Use local AI** — enable/disable the Ollama fallback (off by default)
+- **Model** — any model pulled in Ollama (default `qwen2.5:0.5b`; try `qwen2.5:1.5b` for accuracy)
+- **Test AI connection** — verifies the extension can reach Ollama and the selected model
+- **Deletion suggestion sensitivity** — low / medium / high
+- **Day-29 trash reminder** — enable/disable notification
+- **Categories** — view default categories
 - **Reset classification history** — clears confirmed/rejected choices and cached AI results so mail is re-reviewed (trash records are kept)
+
+## Dark mode
+
+The panel, popup, and options page use `prefers-color-scheme`, so they automatically follow your operating system / browser light or dark setting. No separate toggle is needed.
 
 ## Privacy
 
-All processing runs locally by default. No email content is sent anywhere unless you explicitly enable the local AI via Ollama (which runs on your machine).
+All processing runs locally by default. No email content is sent anywhere unless you explicitly enable the local AI via Ollama (which runs on your machine). See [PRIVACY.md](PRIVACY.md) for the full policy.
 
 ## File structure
 
@@ -102,10 +108,12 @@ email_clean/
 ├── background.js          # Service worker — storage, messages, AI via Ollama, alarms
 ├── content.js             # Content script — Gmail DOM extraction, classification panel
 ├── popup.html/js          # Quick status popup
-├── options.html/js        # Settings page (AI toggle, sensitivity, reminder, categories)
-├── classify-panel*        # (injected into content.js in Phase 2+)
-├── rules.js               # Rule-based classification engine
-├── icons/                 # Extension icons (placeholder SVGs)
+├── options.html/js        # Settings page (AI toggle/model, sensitivity, reminder, categories)
+├── icons/                 # PNG extension icons (16/48/128)
+├── build.ps1              # Creates dist/email-clean-v<version>.zip for the Chrome Web Store
+├── PRIVACY.md             # Privacy policy
+├── STORE_LISTING.md       # Listing copy, permission justifications, publishing checklist
+├── LICENSE                # MIT
 ├── README.md              # This file
 └── goal.txt               # Original goal
 ```
@@ -141,3 +149,21 @@ and preview the Trash flow on recent mail.
 - The reminder only fires once per item
 
 > Note: Gmail empties Trash after 30 days. The reminder helps ensure you don't lose anything important.
+
+## Publishing to the Chrome Web Store
+
+The extension is packaged and documented for public release:
+
+1. Review the permission justifications and listing copy in [STORE_LISTING.md](STORE_LISTING.md).
+2. Host [PRIVACY.md](PRIVACY.md) publicly (for example GitHub Pages) and use that URL in the store listing.
+3. Build the upload ZIP:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\build.ps1
+   ```
+   This creates `dist/email-clean-v1.1.0.zip`.
+4. In the [Chrome Web Store developer dashboard](https://chrome.google.com/webstore/devconsole), create a new item, upload the ZIP, and fill in the listing.
+5. Add screenshots (1280×800 or 640×400) of the Classify and Cleanup tabs. Use a demo account, not personal mail.
+6. Complete the privacy practices questionnaire. Email Clean does not send data to the developer; optional AI requests go only to the user's local Ollama server.
+7. Submit for review.
+
+A Chrome Web Store developer account and the one-time registration fee are required. Those steps, plus screenshots, must be completed by the account owner.

@@ -14,7 +14,7 @@ Browser extension (Manifest V3) that organises and personalises your email.
 | 1 | Extension scaffold (manifest, background, content, popup, options) | ✅ Complete |
 | 2 | Rule-based email classifier + minimizeable confirmation panel | ✅ Complete |
 | 3 | Local Qwen2.5-0.5B via Ollama as AI fallback for unclassified emails | ✅ Complete |
-| 4 | Deletion suggestions + day-29 trash reminder | 🔲 Next |
+| 4 | Deletion suggestions + day-29 trash reminder | ✅ Complete |
 
 ## Setup (load unpacked)
 
@@ -84,6 +84,29 @@ email_clean/
 └── goal.txt               # Original goal
 ```
 
-## Next phases
+## Deletion suggestions & trash reminder (Phase 4)
 
-- **Phase 4** — Deletion suggestions based on mail activity + day-29 trash reminder with `chrome.alarms`
+The panel has two tabs: **Classify** and **Cleanup**.
+
+### Cleanup tab
+1. Open Gmail and switch to the **Cleanup** tab in the Email Clean panel
+2. The extension lists suggested emails to delete based on:
+   - **Category** — Newsletters/Promotions and Social emails older than a threshold
+   - **Age** — old unread emails
+   - **Your activity** — emails you opened in the last 7 days are excluded
+3. Tick the emails you want to remove and click **Move Selected to Trash**
+4. The extension selects those rows in Gmail and clicks Gmail's Delete button (moving them to Trash)
+
+### Sensitivity
+The Options page **Deletion suggestion sensitivity** controls how aggressive suggestions are:
+- **Low** — only very old newsletters/unread (90/120 days)
+- **Medium** — 60 days
+- **High** — 30 days
+
+### Day-29 trash reminder
+- Every email moved to Trash via Email Clean is timestamped
+- A daily `chrome.alarms` job checks for items approaching Gmail's 30-day permanent deletion
+- On day 29 (1 day left), a Chrome **notification** appears: "N email(s) in Trash will be permanently deleted tomorrow"
+- The reminder only fires once per item
+
+> Note: Gmail empties Trash after 30 days. The reminder helps ensure you don't lose anything important.

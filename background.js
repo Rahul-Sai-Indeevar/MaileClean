@@ -3,9 +3,9 @@
  *
  * Handles:
  *  - Message passing from content script / popup / options
- *  - chrome.storage for categories, user confirmations, activity log, AI cache
- *  - Alarms for the day-29 trash reminder (Phase 4)
- *  - Local AI classification via Ollama (Phase 3) — runs here to avoid CORS
+ *  - chrome.storage for categories, confirmations, activity, AI cache, trash
+ *  - Local AI classification via Ollama (Phase 3)
+ *  - Day-29 trash reminder via chrome.alarms + notifications (Phase 4)
  */
 
 const STORAGE_KEYS = {
@@ -14,52 +14,83 @@ const STORAGE_KEYS = {
   ACTIVITY: 'email_clean_activity',
   SETTINGS: 'email_clean_settings',
   AI_CACHE: 'email_clean_ai_cache',
+  TRASH: 'email_clean_trash',
 };
 
 const OLLAMA_URL = 'http://localhost:11434/api/generate';
 const OLLAMA_MODEL = 'qwen2.5:0.5b';
 
-// Default settings
+const TRASH_ALARM = 'trash_reminder_daily';
+const TRASH_LIFETIME_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 const DEFAULT_SETTINGS = {
   useLocalAI: false,
   deletionSensitivity: 'medium', // low | medium | high
   reminderEnabled: true,
 };
 
-// Initialize default settings on install
+// --- Alarm setup ---
+
+function ensureTrashAlarm() {
+  chrome.alarms.get(TRASH_ALARM).then((existing) => {
+    if (!existing) {
+      chrome.alarms.create(TRASH_ALARM, { periodInMinutes: 1440, delayInMinutes: 1 });
+      console.log('[Email Clean] Trash reminder alarm scheduled.');
+    }
+  });
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
   const existing = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   if (!existing[STORAGE_KEYS.SETTINGS]) {
     await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
   }
+  ensureTrashAlarm();
   console.log('[Email Clean] Background service worker started.');
 });
 
-// --- AI Classification via Ollama (runs in background to avoid CORS) ---
+chrome.runtime.onStartup.addListener(() => {
+  ensureTrashAlarm();
+});
+
+// --- AI Classification via Ollama ---
+
+const CATEGORY_ID_MAP = {
+  receipts: { name: 'Receipts & Invoices', ruleId: 'ai_receipts' },
+  shipping: { name: 'Shipping & Delivery', ruleId: 'ai_shipping' },
+  newsletters: { name: 'Newsletters & Promotions', ruleId: 'ai_newsletters' },
+  social: { name: 'Social & Networking', ruleId: 'ai_social' },
+  updates: { name: 'Account & Security Updates', ruleId: 'ai_updates' },
+};
+
+// Robust parser: Qwen often wraps the category in extra text.
+function parseAIResponse(raw) {
+  const lower = (raw || '').toLowerCase();
+  if (!lower) return null;
+  if (lower.includes('receipt') || lower.includes('invoice')) return 'receipts';
+  if (lower.includes('shipping') || lower.includes('delivery')) return 'shipping';
+  if (lower.includes('newsletter') || lower.includes('promotion')) return 'newsletters';
+  if (lower.includes('social') || lower.includes('networking')) return 'social';
+  if (lower.includes('account') || lower.includes('security')) return 'updates';
+  return null;
+}
 
 async function classifyWithAI(email) {
   const settings = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   const s = settings[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
   if (!s.useLocalAI) return null;
 
-  // Check cache
   const cache = await chrome.storage.local.get(STORAGE_KEYS.AI_CACHE);
   const aiCache = cache[STORAGE_KEYS.AI_CACHE] || {};
-  if (aiCache[email.id]) return aiCache[email.id];
+  if (email.id in aiCache) return aiCache[email.id];
 
-  const prompt = `You are an email classifier. Classify the following email into exactly one of these categories:
-- Receipts & Invoices
-- Shipping & Delivery
-- Newsletters & Promotions
-- Social & Networking
-- Account & Security Updates
-- Other
-
-Respond with ONLY the category name, nothing else.
+  const prompt = `Classify this email into exactly one category: Receipts & Invoices, Shipping & Delivery, Newsletters & Promotions, Social & Networking, Account & Security Updates, or Other. Reply with ONLY the category name.
 
 From: ${email.sender}
 Subject: ${email.subject}
-Snippet: ${email.snippet}`;
+Snippet: ${email.snippet}
+Category:`;
 
   try {
     const response = await fetch(OLLAMA_URL, {
@@ -79,39 +110,20 @@ Snippet: ${email.snippet}`;
     }
 
     const data = await response.json();
-    const raw = (data.response || '').trim();
-
-    const categoryMap = {
-      'receipts & invoices': 'receipts',
-      'shipping & delivery': 'shipping',
-      'newsletters & promotions': 'newsletters',
-      'social & networking': 'social',
-      'account & security updates': 'updates',
-      'other': null,
-    };
-
-    const key = raw.toLowerCase();
-    const categoryId = categoryMap[key];
+    const categoryId = parseAIResponse(data.response);
 
     if (!categoryId) {
       aiCache[email.id] = null;
       await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
+      console.log('[Email Clean] AI could not map response:', data.response);
       return null;
     }
 
-    const ruleMap = {
-      receipts: { name: 'Receipts & Invoices', ruleId: 'ai_receipts' },
-      shipping: { name: 'Shipping & Delivery', ruleId: 'ai_shipping' },
-      newsletters: { name: 'Newsletters & Promotions', ruleId: 'ai_newsletters' },
-      social: { name: 'Social & Networking', ruleId: 'ai_social' },
-      updates: { name: 'Account & Security Updates', ruleId: 'ai_updates' },
-    };
-
     const suggestion = {
       categoryId,
-      categoryName: ruleMap[categoryId].name,
+      categoryName: CATEGORY_ID_MAP[categoryId].name,
       confidence: 0.7,
-      ruleId: ruleMap[categoryId].ruleId,
+      ruleId: CATEGORY_ID_MAP[categoryId].ruleId,
       fromAI: true,
     };
 
@@ -122,6 +134,46 @@ Snippet: ${email.snippet}`;
   } catch (e) {
     console.log('[Email Clean] Ollama not reachable (is it running?):', e.message);
     return null;
+  }
+}
+
+// --- Trash reminder check (Phase 4) ---
+
+async function checkTrashReminders() {
+  const data = await chrome.storage.local.get([STORAGE_KEYS.TRASH, STORAGE_KEYS.SETTINGS]);
+  const settings = data[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
+  if (!settings.reminderEnabled) return;
+
+  const trash = data[STORAGE_KEYS.TRASH] || {};
+  const now = Date.now();
+  let dueCount = 0;
+
+  for (const id of Object.keys(trash)) {
+    const item = trash[id];
+    if (!item || !item.trashedAt || item.reminded) continue;
+    const ageDays = (now - item.trashedAt) / DAY_MS;
+    const daysLeft = TRASH_LIFETIME_DAYS - ageDays;
+    // Remind when 1 day (or less) remains — i.e. on/after day 29
+    if (daysLeft <= 1) {
+      item.reminded = true;
+      dueCount++;
+    }
+  }
+
+  if (dueCount > 0) {
+    await chrome.storage.local.set({ [STORAGE_KEYS.TRASH]: trash });
+    try {
+      await chrome.notifications.create(`email_clean_trash_${Date.now()}`, {
+        type: 'basic',
+        iconUrl: 'icons/icon48.png',
+        title: 'Email Clean — Trash check',
+        message: `${dueCount} email${dueCount !== 1 ? 's' : ''} in Trash will be permanently deleted tomorrow. Take a quick look in case anything important is there.`,
+        priority: 2,
+      });
+      console.log('[Email Clean] Trash reminder shown for', dueCount, 'item(s).');
+    } catch (e) {
+      console.log('[Email Clean] Notification failed:', e.message);
+    }
   }
 }
 
@@ -166,10 +218,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
       return true;
 
+    case 'GET_TRASH':
+      chrome.storage.local.get(STORAGE_KEYS.TRASH).then((result) => {
+        sendResponse(result[STORAGE_KEYS.TRASH] || {});
+      });
+      return true;
+
+    case 'SAVE_TRASH':
+      chrome.storage.local.set({ [STORAGE_KEYS.TRASH]: payload }).then(() => {
+        ensureTrashAlarm();
+        sendResponse({ ok: true });
+      });
+      return true;
+
     case 'CLASSIFY_WITH_AI':
       classifyWithAI(payload).then((result) => {
         sendResponse({ suggestion: result });
       });
+      return true;
+
+    case 'CHECK_TRASH_NOW':
+      checkTrashReminders().then(() => sendResponse({ ok: true }));
       return true;
 
     default:
@@ -177,25 +246,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-// Alarm handler — fires daily to check trash (Phase 4)
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'trash_reminder_daily') {
+  if (alarm.name === TRASH_ALARM) {
     console.log('[Email Clean] Daily trash-reminder alarm fired.');
-    chrome.storage.local.get([STORAGE_KEYS.SETTINGS, STORAGE_KEYS.CONFIRMED]).then(async (result) => {
-      const settings = result[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
-      if (!settings.reminderEnabled) return;
-
-      try {
-        await chrome.notifications.create('email_clean_trash_reminder', {
-          type: 'basic',
-          iconUrl: 'icons/icon48.png',
-          title: 'Email Clean',
-          message: 'Trash reminder infrastructure is active. Day-29 logic comes in Phase 4.',
-        });
-      } catch (e) {
-        console.log('[Email Clean] Could not create notification:', e.message);
-      }
-    });
+    checkTrashReminders();
   }
 });
 

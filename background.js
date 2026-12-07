@@ -13,7 +13,7 @@ const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
   ACTIVITY: 'email_clean_activity',
   SETTINGS: 'email_clean_settings',
-  AI_CACHE: 'email_clean_ai_cache',
+  AI_CACHE: 'email_clean_ai_cache_v2',
   TRASH: 'email_clean_trash',
 };
 

@@ -2,12 +2,12 @@
  * Email Clean — Content Script (Phase 2 + 3 + 4)
  * Runs in the context of mail.google.com (isolated world).
  *
- * Responsibilities:
- *  - Detect Gmail inbox, extract email metadata with STABLE IDs
- *  - Classify emails via rules (Phase 2) + background-delegated Ollama AI (Phase 3)
- *  - Suggest deletions based on age/category/activity and move to Trash (Phase 4)
- *  - Track moved-to-trash items so the background can remind on day 29 (Phase 4)
- *  - Inject the panel with Classify / Cleanup tabs (minimize/restore)
+ * - Rules (Phase 2) + Ollama AI (Phase 3) classification
+ * - Cleanup tab: age/category/activity-based deletion suggestions → move to Trash (Phase 4)
+ * - Day-29 reminder bookkeeping (handled in background)
+ *
+ * Gmail renders its list lazily (virtualized). We accumulate emails as they render
+ * so the panel fills up as you scroll, and we re-scan when the list changes.
  */
 
 const HOST = 'mail.google.com';
@@ -35,10 +35,12 @@ let trash = {};
 let settings = { useLocalAI: false, deletionSensitivity: 'medium', reminderEnabled: true };
 let currentUrl = location.href;
 
-let rowMap = new Map();     // id -> Gmail row element
-let emailCache = new Map(); // id -> email object
+let rowMap = new Map();          // id -> Gmail row element (current DOM)
+let collectedEmails = new Map(); // id -> email (accumulated across scrolls/rerenders)
 let recentOpened = new Set();
 let selectedForDelete = new Set();
+let lastCollectedSize = -1;
+let refreshTimer = null;
 
 // --- Helpers ---
 
@@ -66,41 +68,52 @@ function formatDate(ts) {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-// --- Email extraction ---
+// --- Email extraction (accumulating) ---
+
+const ROW_SELECTORS = [
+  'tr.zA', 'tr.zE',
+  'div[role="main"] tr',
+  'div[role="main"] [role="row"]',
+  'table.F tr',
+  '[role="grid"] [role="row"]',
+  'div.zA', 'div.yK',
+];
 
 function extractEmails() {
-  const emails = [];
+  const current = [];
   const seen = new Set();
   rowMap = new Map();
-  emailCache = new Map();
 
-  const rowSelectors = [
-    'tr.zA', 'tr.zE', 'div.zA', 'div.yK',
-    'tr[role="row"]', 'div[role="row"]',
-    'table tr', '.zA', '.zE',
-  ];
+  const debugCounts = {};
+  let rows = [];
+  let usedSelector = null;
 
-  for (const sel of rowSelectors) {
-    try {
-      const rows = document.querySelectorAll(sel);
-      for (const row of rows) {
-        const email = parseEmailRow(row);
-        if (email && !seen.has(email.id)) {
-          seen.add(email.id);
-          emails.push(email);
-          rowMap.set(email.id, row);
-          emailCache.set(email.id, email);
-          // Mark the DOM row so click tracking can map back to our id
-          try { row.dataset.ecId = email.id; } catch (e) { /* ignore */ }
-        }
-      }
-      if (emails.length > 0) break;
-    } catch (e) {
-      // try next selector
+  for (const sel of ROW_SELECTORS) {
+    let nodes = [];
+    try { nodes = document.querySelectorAll(sel); } catch (e) { nodes = []; }
+    debugCounts[sel] = nodes.length;
+    if (nodes.length > 0 && rows.length === 0) {
+      rows = nodes;
+      usedSelector = sel;
     }
   }
 
-  return emails;
+  for (const row of rows) {
+    const email = parseEmailRow(row);
+    if (email && !seen.has(email.id)) {
+      seen.add(email.id);
+      current.push(email);
+      rowMap.set(email.id, row);
+      collectedEmails.set(email.id, email);
+      try { row.dataset.ecId = email.id; } catch (e) { /* ignore */ }
+    }
+  }
+
+  console.log(
+    `[Email Clean] Scan: ${current.length} rows via "${usedSelector || 'none'}" | known total ${collectedEmails.size}`,
+    debugCounts
+  );
+  return current;
 }
 
 function parseEmailRow(row) {
@@ -127,7 +140,7 @@ function parseEmailRow(row) {
     if (snippetEl) snippet = snippetEl.textContent.trim();
 
     let date = null;
-    const dateEl = row.querySelector('.yP, .Wq, [data-timestamp]');
+    const dateEl = row.querySelector('.yP, .xW, .Wq, [data-timestamp]');
     if (dateEl) {
       const ts = dateEl.getAttribute('data-timestamp');
       if (ts) date = parseInt(ts, 10);
@@ -135,9 +148,7 @@ function parseEmailRow(row) {
 
     const unread = !row.classList.contains('zA') && row.querySelector('.wZ') === null;
 
-    if (!id) {
-      id = stableId(sender, subject, date);
-    }
+    if (!id) id = stableId(sender, subject, date);
 
     return { id, sender, subject, snippet, date, unread };
   } catch (e) {
@@ -145,7 +156,7 @@ function parseEmailRow(row) {
   }
 }
 
-// --- Classification (rules + AI) ---
+// --- Classification ---
 
 const CATEGORY_MAP = {
   receipts: 'Receipts & Invoices',
@@ -173,10 +184,15 @@ function classifyRules(email) {
 }
 
 async function classifyWithAI(email) {
+  if (!settings.useLocalAI) return null;
   try {
     const response = await chrome.runtime.sendMessage({ type: 'CLASSIFY_WITH_AI', payload: email });
-    return (response && response.suggestion) || null;
+    const s = (response && response.suggestion) || null;
+    if (s) console.log('[Email Clean] AI →', email.sender, '=>', s.categoryName);
+    else console.log('[Email Clean] AI no-match/error →', email.sender);
+    return s;
   } catch (e) {
+    console.log('[Email Clean] AI error:', e.message);
     return null;
   }
 }
@@ -201,7 +217,7 @@ function computeCandidates(emails) {
 
   for (const email of emails) {
     if (confirmed[email.id] && confirmed[email.id].rejected) continue;
-    if (recentOpened.has(email.id)) continue; // activity: recently opened → keep
+    if (recentOpened.has(email.id)) continue;
     if (!email.date) continue;
 
     const ageDays = (Date.now() - email.date) / DAY;
@@ -222,7 +238,6 @@ function computeCandidates(emails) {
     if (eligible) candidates.push({ email, reason });
   }
 
-  // Oldest first
   candidates.sort((a, b) => (a.email.date || 0) - (b.email.date || 0));
   return candidates;
 }
@@ -236,7 +251,8 @@ function buildPanelHTML() {
         <div style="font-size: 16px; font-weight: 600;">Email Clean</div>
         <div id="ec-count" style="font-size: 13px; color: #5f6368;">0 emails to classify</div>
       </div>
-      <div style="display: flex; gap: 4px;">
+      <div style="display: flex; gap: 2px; align-items: center;">
+        <button id="ec-refresh" title="Re-scan emails" style="background: none; border: none; font-size: 16px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">↻</button>
         <button id="ec-minimize" style="background: none; border: none; font-size: 18px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">—</button>
         <button id="ec-close" style="background: none; border: none; font-size: 20px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">×</button>
       </div>
@@ -248,7 +264,7 @@ function buildPanelHTML() {
     <div id="ec-body" style="padding: 12px 16px;">
       <div id="ec-view-classify">
         <div style="font-size: 13px; color: #5f6368; margin-bottom: 8px;">
-          Review and confirm suggested categories before they're applied.
+          Review and confirm suggested categories. Scroll your inbox to load more emails; the panel adds them as they appear.
         </div>
         <div id="ec-list" style="padding: 0 0 12px; overflow-y: auto; max-height: 400px;"></div>
         <div id="ec-actions" style="display: none; padding: 12px 0 0; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
@@ -258,7 +274,7 @@ function buildPanelHTML() {
       </div>
       <div id="ec-view-cleanup" style="display: none;">
         <div style="font-size: 13px; color: #5f6368; margin-bottom: 8px;">
-          Suggested emails to move to Trash (based on category, age & your activity). Trash is emptied after 30 days — you'll be reminded on day 29.
+          Suggested emails to move to Trash (category, age & your activity). Trash is emptied after 30 days — you'll be reminded on day 29.
         </div>
         <div id="ec-cleanup-list" style="padding: 0 0 12px; overflow-y: auto; max-height: 360px;"></div>
         <div id="ec-cleanup-actions" style="padding: 12px 0 0; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
@@ -275,26 +291,14 @@ function buildPanelHTML() {
 function panelStyles() {
   return `
     #email-clean-panel .ec-tab {
-      padding: 8px 4px;
-      border: none;
-      border-bottom: 2px solid transparent;
-      background: none;
-      color: #5f6368;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      font-family: inherit;
+      padding: 8px 4px; border: none; border-bottom: 2px solid transparent;
+      background: none; color: #5f6368; font-size: 13px; font-weight: 600;
+      cursor: pointer; font-family: inherit;
     }
     #email-clean-panel .ec-tab.active { color: #1a73e8; border-bottom-color: #1a73e8; }
     #email-clean-panel .email-card {
-      border: 1px solid #dadce0;
-      border-radius: 8px;
-      padding: 12px;
-      margin-bottom: 10px;
-      background: #f8f9fa;
-      display: flex;
-      gap: 10px;
-      align-items: flex-start;
+      border: 1px solid #dadce0; border-radius: 8px; padding: 12px;
+      margin-bottom: 10px; background: #f8f9fa; display: flex; gap: 10px; align-items: flex-start;
     }
     #email-clean-panel .email-meta { flex: 1; min-width: 0; }
     #email-clean-panel .sender { font-weight: 600; font-size: 14px; color: #202124; }
@@ -302,12 +306,8 @@ function panelStyles() {
     #email-clean-panel .snippet { font-size: 12px; color: #5f6368; margin-bottom: 6px; }
     #email-clean-panel .date { font-size: 11px; color: #9aa0a6; }
     #email-clean-panel .category-badge {
-      display: inline-block;
-      padding: 4px 8px;
-      border-radius: 12px;
-      font-size: 11px;
-      font-weight: 600;
-      margin-bottom: 6px;
+      display: inline-block; padding: 4px 8px; border-radius: 12px;
+      font-size: 11px; font-weight: 600; margin-bottom: 6px;
     }
     #email-clean-panel .category-badge.rule { background: #e8f0fe; color: #1a73e8; }
     #email-clean-panel .category-badge.ai { background: #e1f3e1; color: #1e8e3e; }
@@ -317,14 +317,8 @@ function panelStyles() {
     #email-clean-panel .email-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
     #email-clean-panel .btn-group { display: flex; gap: 6px; }
     #email-clean-panel button {
-      padding: 6px 12px;
-      border: 1px solid #dadce0;
-      border-radius: 6px;
-      background: #fff;
-      color: #202124;
-      font-size: 12px;
-      cursor: pointer;
-      min-width: 70px;
+      padding: 6px 12px; border: 1px solid #dadce0; border-radius: 6px;
+      background: #fff; color: #202124; font-size: 12px; cursor: pointer; min-width: 70px;
     }
     #email-clean-panel button:hover { background: #f8f9fa; border-color: #ccc; }
     #email-clean-panel button.confirm { background: #1a73e8; color: #fff; border-color: #1a73e8; }
@@ -346,18 +340,10 @@ function injectPanel() {
   const panel = document.createElement('div');
   panel.id = 'email-clean-panel';
   panel.style.cssText = `
-    position: fixed;
-    top: 80px;
-    right: 20px;
-    width: 440px;
-    max-height: 78vh;
-    background: #fff;
-    border: 1px solid #dadce0;
-    border-radius: 12px;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.25);
-    z-index: 2147483647;
-    display: flex;
-    flex-direction: column;
+    position: fixed; top: 80px; right: 20px; width: 440px; max-height: 78vh;
+    background: #fff; border: 1px solid #dadce0; border-radius: 12px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.25); z-index: 2147483647;
+    display: flex; flex-direction: column;
     font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   `;
   panel.innerHTML = buildPanelHTML();
@@ -378,6 +364,7 @@ function wirePanelEvents() {
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
   on('ec-close', removePanel);
   on('ec-minimize', minimizePanel);
+  on('ec-refresh', () => { extractEmails(); showView(activeTab); });
   on('ec-confirm-all', handleConfirmAll);
   on('ec-reject-all', handleRejectAll);
   on('ec-tab-classify', () => showView('classify'));
@@ -423,12 +410,7 @@ function minimizePanel() {
 
 function restorePanel() {
   const panel = document.getElementById('email-clean-panel');
-  if (!panel) {
-    panelInjected = false;
-    panelMinimized = false;
-    injectPanel();
-    return;
-  }
+  if (!panel) { panelInjected = false; panelMinimized = false; injectPanel(); return; }
   panelMinimized = false;
   panel.style.cssText = `
     position: fixed; top: 80px; right: 20px; width: 440px; max-height: 78vh;
@@ -452,27 +434,17 @@ function removePanel() {
 
 // --- Storage helpers ---
 
-async function loadConfirmed() {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.CONFIRMED);
-  confirmed = result[STORAGE_KEYS.CONFIRMED] || {};
-}
-async function saveConfirmed() {
-  await chrome.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: confirmed });
-}
-async function loadTrash() {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.TRASH);
-  trash = result[STORAGE_KEYS.TRASH] || {};
-}
-async function saveTrash() {
-  await chrome.storage.local.set({ [STORAGE_KEYS.TRASH]: trash });
-}
+async function loadConfirmed() { confirmed = (await chrome.storage.local.get(STORAGE_KEYS.CONFIRMED))[STORAGE_KEYS.CONFIRMED] || {}; }
+async function saveConfirmed() { await chrome.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: confirmed }); }
+async function loadTrash() { trash = (await chrome.storage.local.get(STORAGE_KEYS.TRASH))[STORAGE_KEYS.TRASH] || {}; }
+async function saveTrash() { await chrome.storage.local.set({ [STORAGE_KEYS.TRASH]: trash }); }
 async function loadSettings() {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
-  settings = result[STORAGE_KEYS.SETTINGS] || settings;
+  const r = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+  settings = r[STORAGE_KEYS.SETTINGS] || settings;
 }
 async function loadRecentOpened() {
-  const result = await chrome.storage.local.get('email_clean_activity');
-  const activity = result['email_clean_activity'] || [];
+  const r = await chrome.storage.local.get('email_clean_activity');
+  const activity = r['email_clean_activity'] || [];
   const cutoff = Date.now() - 7 * DAY;
   recentOpened = new Set();
   for (const a of activity) {
@@ -505,7 +477,7 @@ async function rejectEmail(emailId) {
 
 async function handleConfirmAll() {
   await loadConfirmed();
-  const emails = extractEmails().filter((e) => !confirmed[e.id]);
+  const emails = [...collectedEmails.values()].filter((e) => !confirmed[e.id]);
   for (const email of emails) {
     const suggestion = await classifyEmail(email);
     if (suggestion) await confirmEmail(email.id, suggestion);
@@ -515,7 +487,7 @@ async function handleConfirmAll() {
 
 async function handleRejectAll() {
   await loadConfirmed();
-  const emails = extractEmails().filter((e) => !confirmed[e.id]);
+  const emails = [...collectedEmails.values()].filter((e) => !confirmed[e.id]);
   for (const email of emails) await rejectEmail(email.id);
   renderPanel();
 }
@@ -527,11 +499,14 @@ function renderPanel() {
   const actions = document.getElementById('ec-actions');
   if (!list) return;
 
-  const emails = extractEmails();
+  extractEmails(); // refresh + accumulate
+  const emails = [...collectedEmails.values()];
   const pending = emails.filter((e) => !confirmed[e.id]);
 
+  lastCollectedSize = collectedEmails.size;
+
   if (pending.length === 0) {
-    list.innerHTML = '<div class="empty">No emails pending classification.</div>';
+    list.innerHTML = '<div class="empty">No emails pending classification. Open your Inbox and scroll to load emails.</div>';
     countEl.textContent = 'All caught up';
     actions.style.display = 'none';
     return;
@@ -597,10 +572,10 @@ async function renderCleanup() {
   if (!list) return;
 
   await loadRecentOpened();
-  const emails = extractEmails();
-  const candidates = computeCandidates(emails);
+  const current = extractEmails();
+  const candidates = computeCandidates(current);
+  lastCollectedSize = collectedEmails.size;
 
-  // Drop selections that are no longer candidates
   const candidateIds = new Set(candidates.map((c) => c.email.id));
   for (const id of [...selectedForDelete]) {
     if (!candidateIds.has(id)) selectedForDelete.delete(id);
@@ -611,7 +586,7 @@ async function renderCleanup() {
     : 'Nothing to clean up';
 
   if (candidates.length === 0) {
-    list.innerHTML = '<div class="empty">No deletion suggestions right now.</div>';
+    list.innerHTML = '<div class="empty">No deletion suggestions on this page. Scroll and press ↻ to scan more.</div>';
     return;
   }
 
@@ -647,12 +622,10 @@ async function renderCleanup() {
 
 function findToolbarButton(label) {
   const sel = `div[role="toolbar"] [aria-label="${label}"], div[role="toolbar"] [data-tooltip="${label}"]`;
-  const inToolbar = document.querySelectorAll(sel);
-  for (const el of inToolbar) {
+  for (const el of document.querySelectorAll(sel)) {
     const r = el.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) return el;
   }
-  // Fallback: any visible button with that label
   const any = document.querySelectorAll(`[role="button"][aria-label="${label}"], [data-tooltip="${label}"]`);
   for (const el of any) {
     const r = el.getBoundingClientRect();
@@ -663,14 +636,10 @@ function findToolbarButton(label) {
 
 async function moveSelectedToTrash() {
   const ids = [...selectedForDelete];
-  if (ids.length === 0) {
-    alert('Select at least one email to move to Trash.');
-    return;
-  }
+  if (ids.length === 0) { alert('Select at least one email to move to Trash.'); return; }
 
   extractEmails(); // refresh rowMap
 
-  // 1. Select the checkboxes of the candidate Gmail rows
   let selectedCount = 0;
   for (const id of ids) {
     const row = rowMap.get(id);
@@ -689,7 +658,6 @@ async function moveSelectedToTrash() {
 
   await sleep(250);
 
-  // 2. Click Gmail toolbar "Delete" button
   const delBtn = findToolbarButton('Delete');
   if (!delBtn) {
     alert('Could not find Gmail\'s Delete button. Please delete manually.');
@@ -698,10 +666,9 @@ async function moveSelectedToTrash() {
   delBtn.click();
   await sleep(400);
 
-  // 3. Record moved items for the day-29 reminder
   const now = Date.now();
   for (const id of ids) {
-    const email = emailCache.get(id);
+    const email = collectedEmails.get(id);
     trash[id] = {
       subject: email ? email.subject : '',
       sender: email ? email.sender : '',
@@ -715,9 +682,8 @@ async function moveSelectedToTrash() {
   selectedForDelete.clear();
   console.log(`[Email Clean] Moved ${ids.length} email(s) to Trash. Reminder scheduled for day 29.`);
 
-  // UI feedback
   await sleep(300);
-  showView('cleanup');
+  renderCleanup();
 }
 
 // --- Activity tracking ---
@@ -746,6 +712,22 @@ function reportState() {
   return state;
 }
 
+// --- Auto re-scan (Gmail renders the list lazily / on scroll) ---
+
+function scheduleRefresh() {
+  if (!panelInjected || panelMinimized) return;
+  if (refreshTimer) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    if (!panelInjected || panelMinimized) return;
+    extractEmails();
+    if (collectedEmails.size !== lastCollectedSize) {
+      if (activeTab === 'cleanup') renderCleanup();
+      else renderPanel();
+    }
+  }, 900);
+}
+
 // --- Main ---
 
 async function init() {
@@ -764,26 +746,29 @@ async function init() {
 
 init();
 
-// Re-inject panel only when Gmail navigates to a new URL
+// Re-inject/re-render on navigation; auto-refresh on list mutations
 const observer = new MutationObserver(() => {
   if (location.href !== currentUrl) {
     currentUrl = location.href;
+    collectedEmails.clear();
+    lastCollectedSize = -1;
     const inbox = document.querySelector('div[role="main"]');
     if (inbox && !panelInjected) {
       if (panelMinimized) minimizePanel();
-      else { injectPanel(); showView('classify'); }
-      reportState();
+      else injectPanel();
     }
     if (!inbox && panelInjected) removePanel();
+    if (panelInjected && !panelMinimized) showView(activeTab);
+    reportState();
+    return;
   }
+  scheduleRefresh();
 });
 
 observer.observe(document.documentElement, { childList: true, subtree: true });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'GET_PAGE_STATE') {
-    sendResponse(reportState());
-  }
+  if (message.type === 'GET_PAGE_STATE') sendResponse(reportState());
 });
 
 console.log('[Email Clean] content.js loaded on Gmail');

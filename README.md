@@ -37,9 +37,11 @@ Browser extension (Manifest V3) that organises and personalises your email.
 2. Each email shows a suggested category badge:
    - **Blue** = rule-based match
    - **Green** = AI match (Qwen2.5-0.5B via Ollama)
+   - **Amber** = Personal & Academic (detected from academic/domain/name signals; never suggested for deletion)
 3. Click **Confirm** or **Reject** per email, or **Confirm All** / **Reject All**
-4. Click **—** to minimize the panel to a floating "EC" button; click it again to restore
-5. Confirmed/rejected emails are saved and won't reappear
+4. Emails with no confident match show **No match** and can be dismissed with **Dismiss**
+5. Click **—** to minimize the panel to a floating "EC" button; click it again to restore
+6. Confirmed/rejected emails are saved and won't reappear
 
 ## Enabling local AI (Phase 3)
 
@@ -82,9 +84,11 @@ AI results are cached locally so you don't re-call Ollama for the same email.
 
 Available settings:
 - **Use local AI** — enable/disable Qwen2.5-0.5B fallback (off by default)
+- **Test AI connection** — verifies the extension can reach Ollama
 - **Deletion suggestion sensitivity** — low / medium / high (Phase 4)
 - **Day-29 trash reminder** — enable/disable notification (Phase 4)
 - **Categories** — view default categories (Phase 2)
+- **Reset classification history** — clears confirmed/rejected choices and cached AI results so mail is re-reviewed (trash records are kept)
 
 ## Privacy
 

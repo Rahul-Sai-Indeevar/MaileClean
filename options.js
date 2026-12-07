@@ -72,3 +72,18 @@ btnAddCategory.addEventListener('click', () => {
   saved.style.display = 'block';
   setTimeout(() => { saved.style.display = 'none'; }, 1500);
 });
+
+const btnResetHistory = document.getElementById('btnResetHistory');
+btnResetHistory.addEventListener('click', () => {
+  if (!confirm('Clear all confirmed/rejected classifications and cached AI results? Trash records and reminders are kept.')) return;
+  chrome.storage.local
+    .remove(['email_clean_confirmed', 'email_clean_ai_cache_v6'])
+    .then(() => {
+      saved.textContent = 'Classification history cleared — reload Gmail to re-scan.';
+      saved.style.display = 'block';
+      setTimeout(() => {
+        saved.textContent = 'Settings saved.';
+        saved.style.display = 'none';
+      }, 3000);
+    });
+});

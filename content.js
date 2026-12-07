@@ -40,6 +40,7 @@ let collectedEmails = new Map(); // id -> email (accumulated across scrolls/rere
 let recentOpened = new Set();
 let selectedForDelete = new Set();
 let cleanupTestMode = false;
+let currentCleanupCandidates = [];
 let lastCollectedSize = -1;
 let lastScanCount = -1;
 let refreshTimer = null;
@@ -72,6 +73,27 @@ function formatDate(ts) {
   if (!ts) return '—';
   const d = new Date(ts);
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function avatarHue(str) {
+  let h = 0;
+  const s = str || '';
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+  return h;
+}
+
+function showToast(message, kind = '') {
+  let el = document.getElementById('ec-toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'ec-toast';
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  el.className = kind;
+  el.style.display = 'block';
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.style.display = 'none'; }, 3500);
 }
 
 // --- Email extraction (accumulating) ---
@@ -187,6 +209,7 @@ const CATEGORY_MAP = {
   newsletters: 'Newsletters & Promotions',
   social: 'Social & Networking',
   updates: 'Account & Security Updates',
+  personal: 'Personal & Academic',
 };
 
 function classifyRules(email) {
@@ -204,6 +227,43 @@ function classifyRules(email) {
     }
   }
   return null;
+}
+
+// Bulk/marketing senders are never treated as personal mail.
+const BULK_SENDER_RE = /(noreply|no-reply|donotreply|do-not-reply|notifications?|newsletter|marketing|offers?|promo|support|billing|mailer|bounce|digest)/i;
+
+function looksPersonal(email) {
+  const addr = (email.senderEmail || '').toLowerCase();
+  const local = addr.includes('@') ? addr.split('@')[0] : '';
+  const domain = addr.includes('@') ? addr.split('@')[1] : '';
+  const text = `${email.subject || ''} ${email.snippet || ''}`.toLowerCase();
+
+  if (BULK_SENDER_RE.test(addr) || BULK_SENDER_RE.test(email.sender || '')) return false;
+  if (/(unsubscribe|view in browser|manage preferences|privacy policy|terms of service)/.test(text)) return false;
+
+  // Academic / institutional domains are almost always a real person.
+  if (/(\.edu|\.ac\.[a-z]{2}|\.edu\.[a-z]{2})$/.test(domain)) return true;
+
+  // Academic or direct-conversation language.
+  if (/(professor|faculty|assignment|project evaluation|evaluation|course project|thesis|dissertation|semester|exam\b|marks|grade|invigilat|viva)/.test(text)) return true;
+
+  // firstname.lastname style address (common at universities and workplaces).
+  if (/^[a-z]+\.[a-z]+$/.test(local)) return true;
+
+  // Direct greeting from a personal mailbox.
+  if (/(gmail|outlook|hotmail|yahoo|icloud|proton)\.(com|me)$/.test(domain) && /(dear|hi|hello)\b/.test(text)) return true;
+
+  return false;
+}
+
+function personalSuggestion() {
+  return {
+    categoryId: 'personal',
+    categoryName: CATEGORY_MAP.personal,
+    confidence: 0.75,
+    ruleId: 'personal',
+    fromAI: false,
+  };
 }
 
 async function classifyWithAI(email) {
@@ -262,6 +322,7 @@ async function classifyWithAI(email) {
 }
 
 async function classifyEmail(email) {
+  if (looksPersonal(email)) return personalSuggestion();
   const ruleResult = classifyRules(email);
   if (ruleResult) return ruleResult;
   return await classifyWithAI(email);
@@ -285,12 +346,16 @@ function computeCandidates(emails) {
     if (conf && conf.rejected) continue;
     if (recentOpened.has(email.id)) continue;
     if (!email.date) continue;
+    if (looksPersonal(email)) continue;
 
     const ageDays = (Date.now() - email.date) / DAY;
     const rule = classifyRules(email);
     const aiSug = aiMemo.get(email.id) || null;
     const cat = (conf && conf.categoryId) || (rule && rule.categoryId) || (aiSug && aiSug.categoryId) || null;
     const catName = (conf && conf.categoryName) || (rule && rule.categoryName) || (aiSug && aiSug.categoryName) || 'Mail';
+
+    // Never suggest personal/academic mail for deletion.
+    if (cat === 'personal') continue;
 
     let eligible = false;
     let reason = '';
@@ -314,47 +379,55 @@ function computeCandidates(emails) {
 
 function buildPanelHTML() {
   return `
-    <div style="padding: 16px; border-bottom: 1px solid #dadce0; display: flex; justify-content: space-between; align-items: center;">
-      <div>
-        <div style="font-size: 16px; font-weight: 600;">Email Clean</div>
-        <div id="ec-count" style="font-size: 13px; color: #5f6368;">0 emails to classify</div>
-        <div id="ec-ai-status" style="font-size: 11px; color: #9aa0a6;">AI off</div>
+    <div class="ec-header">
+      <div class="ec-title-wrap">
+        <div class="ec-title">Email Clean</div>
+        <div id="ec-count" class="ec-sub">0 emails to classify</div>
+        <div id="ec-ai-status" class="ec-ai">AI off</div>
       </div>
-      <div style="display: flex; gap: 2px; align-items: center;">
-        <button id="ec-refresh" title="Re-scan emails" style="background: none; border: none; font-size: 16px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">↻</button>
-        <button id="ec-minimize" style="background: none; border: none; font-size: 18px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">—</button>
-        <button id="ec-close" style="background: none; border: none; font-size: 20px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">×</button>
+      <div class="ec-icon-row">
+        <button id="ec-settings" class="ec-icon" title="Options">⚙</button>
+        <button id="ec-refresh" class="ec-icon" title="Re-scan emails">↻</button>
+        <button id="ec-minimize" class="ec-icon" title="Minimize">—</button>
+        <button id="ec-close" class="ec-icon" title="Close">×</button>
       </div>
     </div>
-    <div style="display: flex; gap: 8px; padding: 10px 16px 0; border-bottom: 1px solid #dadce0;">
+    <div class="ec-tabs">
       <button id="ec-tab-classify" class="ec-tab active">Classify</button>
       <button id="ec-tab-cleanup" class="ec-tab">Cleanup</button>
     </div>
-    <div id="ec-body" style="padding: 12px 16px;">
-      <div id="ec-view-classify">
-        <div style="font-size: 13px; color: #5f6368; margin-bottom: 8px;">
+    <div id="ec-body" class="ec-body">
+      <div id="ec-view-classify" class="ec-view">
+        <div class="ec-hint">
           Review and confirm suggested categories. Scroll your inbox to load more emails; the panel adds them as they appear.
         </div>
-        <div id="ec-list" style="padding: 0 0 12px; overflow-y: auto; max-height: 400px;"></div>
-        <div id="ec-actions" style="display: none; padding: 12px 0 0; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
-          <button id="ec-confirm-all">Confirm All</button>
-          <button id="ec-reject-all">Reject All</button>
+        <div id="ec-list" class="ec-list"></div>
+        <div id="ec-actions" class="ec-actions" style="display: none;">
+          <button id="ec-reject-all" class="ec-secondary">Reject All</button>
+          <button id="ec-confirm-all" class="ec-primary">Confirm All</button>
         </div>
       </div>
-      <div id="ec-view-cleanup" style="display: none;">
-        <div style="font-size: 13px; color: #5f6368; margin-bottom: 8px;">
+      <div id="ec-view-cleanup" class="ec-view" style="display: none;">
+        <div class="ec-hint">
           Suggested emails to move to Trash (category, age & your activity). Trash is emptied after 30 days — you'll be reminded on day 29.
         </div>
-        <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #3c4043; margin-bottom: 8px; cursor: pointer;">
-          <input type="checkbox" id="ec-cleanup-test" style="width: 14px; height: 14px; margin: 0;" />
+        <label class="ec-check">
+          <input type="checkbox" id="ec-cleanup-test" />
           Include recent emails (testing)
         </label>
-        <div id="ec-cleanup-list" style="padding: 0 0 12px; overflow-y: auto; max-height: 360px;"></div>
-        <div id="ec-cleanup-actions" style="padding: 12px 0 0; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
-          <button id="ec-trashed-btn" style="color: #d93025;">Move Selected to Trash</button>
+        <div class="ec-cleanup-toolbar">
+          <label class="ec-check">
+            <input type="checkbox" id="ec-cleanup-selectall" />
+            Select all
+          </label>
+          <span id="ec-cleanup-selected" class="ec-selected"></span>
+        </div>
+        <div id="ec-cleanup-list" class="ec-list"></div>
+        <div id="ec-cleanup-actions" class="ec-actions">
+          <button id="ec-trashed-btn" class="ec-danger">Move Selected to Trash</button>
         </div>
       </div>
-      <div style="padding: 12px 0 0; font-size: 12px; color: #5f6368; border-top: 1px solid #dadce0;">
+      <div class="ec-footer">
         Categories applied only after you confirm. Verify selections before moving to Trash.
       </div>
     </div>
@@ -363,45 +436,139 @@ function buildPanelHTML() {
 
 function panelStyles() {
   return `
+    #email-clean-panel button { font-family: inherit; }
+    #email-clean-panel .ec-header {
+      padding: 14px 16px; border-bottom: 1px solid #e0e0e0;
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+    }
+    #email-clean-panel .ec-title { font-size: 16px; font-weight: 700; letter-spacing: -0.2px; }
+    #email-clean-panel .ec-sub { font-size: 12.5px; color: #5f6368; margin-top: 2px; }
+    #email-clean-panel .ec-ai { font-size: 11px; color: #9aa0a6; margin-top: 4px; }
+    #email-clean-panel .ec-icon-row { display: flex; gap: 2px; align-items: center; }
+    #email-clean-panel .ec-icon {
+      background: none; border: none; font-size: 17px; line-height: 1;
+      cursor: pointer; color: #5f6368; padding: 4px 6px; border-radius: 6px;
+    }
+    #email-clean-panel .ec-icon:hover { background: #f1f3f4; color: #202124; }
+    #email-clean-panel .ec-tabs {
+      display: flex; gap: 4px; padding: 6px 16px 0; border-bottom: 1px solid #e0e0e0;
+    }
     #email-clean-panel .ec-tab {
-      padding: 8px 4px; border: none; border-bottom: 2px solid transparent;
+      padding: 8px 8px; border: none; border-bottom: 2px solid transparent;
       background: none; color: #5f6368; font-size: 13px; font-weight: 600;
-      cursor: pointer; font-family: inherit;
+      cursor: pointer; font-family: inherit; border-radius: 0;
     }
     #email-clean-panel .ec-tab.active { color: #1a73e8; border-bottom-color: #1a73e8; }
-    #email-clean-panel .email-card {
-      border: 1px solid #dadce0; border-radius: 8px; padding: 12px;
-      margin-bottom: 10px; background: #f8f9fa; display: flex; gap: 10px; align-items: flex-start;
+    #email-clean-panel .ec-body {
+      flex: 1; min-height: 0; display: flex; flex-direction: column;
+      padding: 12px 16px; overflow: hidden;
     }
-    #email-clean-panel .email-meta { flex: 1; min-width: 0; }
-    #email-clean-panel .sender { font-weight: 600; font-size: 14px; color: #202124; }
-    #email-clean-panel .subject { font-size: 13px; color: #3c4043; margin: 2px 0 4px; }
-    #email-clean-panel .snippet { font-size: 12px; color: #5f6368; margin-bottom: 6px; }
-    #email-clean-panel .date { font-size: 11px; color: #9aa0a6; }
-    #email-clean-panel .category-badge {
-      display: inline-block; padding: 4px 8px; border-radius: 12px;
-      font-size: 11px; font-weight: 600; margin-bottom: 6px;
+    #email-clean-panel .ec-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    #email-clean-panel .ec-hint { font-size: 12.5px; color: #5f6368; margin-bottom: 8px; }
+    #email-clean-panel .ec-list {
+      flex: 1; min-height: 100px; overflow-y: auto; padding: 0 2px 10px;
     }
-    #email-clean-panel .category-badge.rule { background: #e8f0fe; color: #1a73e8; }
-    #email-clean-panel .category-badge.ai { background: #e1f3e1; color: #1e8e3e; }
-    #email-clean-panel .category-badge.nomatch { background: #ececec; color: #5f6368; }
-    #email-clean-panel .category-badge.reason { background: #fce8e6; color: #c5221f; }
-    #email-clean-panel .ai-tag { font-size: 10px; color: #1e8e3e; font-weight: 600; margin-left: 4px; }
-    #email-clean-panel .email-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
-    #email-clean-panel .btn-group { display: flex; gap: 6px; }
+    #email-clean-panel .ec-actions {
+      display: flex; gap: 8px; justify-content: flex-end;
+      padding-top: 10px; border-top: 1px solid #e0e0e0; flex-shrink: 0;
+    }
+    #email-clean-panel .ec-check {
+      display: flex; align-items: center; gap: 6px; font-size: 12px;
+      color: #3c4043; margin-bottom: 8px; cursor: pointer;
+    }
+    #email-clean-panel .ec-check input[type="checkbox"] { width: 14px; height: 14px; margin: 0; cursor: pointer; }
+    #email-clean-panel .ec-cleanup-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 8px;
+    }
+    #email-clean-panel .ec-cleanup-toolbar .ec-check { margin-bottom: 0; }
+    #email-clean-panel .ec-selected { font-size: 12px; color: #5f6368; }
+    #email-clean-panel .ec-footer {
+      padding-top: 10px; border-top: 1px solid #e0e0e0;
+      font-size: 11.5px; color: #5f6368; flex-shrink: 0;
+    }
     #email-clean-panel button {
       padding: 6px 12px; border: 1px solid #dadce0; border-radius: 6px;
       background: #fff; color: #202124; font-size: 12px; cursor: pointer; min-width: 70px;
     }
     #email-clean-panel button:hover { background: #f8f9fa; border-color: #ccc; }
-    #email-clean-panel button.confirm { background: #1a73e8; color: #fff; border-color: #1a73e8; }
-    #email-clean-panel button.confirm:hover { background: #1557b0; }
-    #email-clean-panel button.confirm:disabled { background: #e8eaed; color: #9aa0a6; border-color: #dadce0; cursor: not-allowed; }
-    #email-clean-panel button.reject { color: #d93025; }
-    #email-clean-panel button.reject:hover { background: #fce8e6; }
-    #email-clean-panel button.reject:disabled { background: #f1f3f4; color: #9aa0a6; border-color: #dadce0; cursor: not-allowed; }
-    #email-clean-panel .empty { text-align: center; color: #5f6368; padding: 20px; font-size: 14px; }
-    #email-clean-panel input[type="checkbox"] { width: 16px; height: 16px; margin-top: 2px; cursor: pointer; }
+    #email-clean-panel button.ec-primary,
+    #email-clean-panel #ec-confirm-all { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+    #email-clean-panel button.ec-primary:hover,
+    #email-clean-panel #ec-confirm-all:hover { background: #1557b0; }
+    #email-clean-panel button.ec-secondary { background: #fff; color: #202124; }
+    #email-clean-panel button.ec-danger { background: #fff; color: #d93025; border-color: #f1b0ac; }
+    #email-clean-panel button.ec-danger:hover { background: #fce8e6; }
+    #email-clean-panel button.ec-danger:disabled { background: #f1f3f4; color: #9aa0a6; border-color: #dadce0; cursor: not-allowed; }
+
+    #email-clean-panel .email-card {
+      border: 1px solid #e0e0e0; border-radius: 10px; padding: 10px 12px;
+      margin-bottom: 8px; background: #fff; display: flex; gap: 10px; align-items: flex-start;
+      transition: box-shadow .15s ease, border-color .15s ease;
+    }
+    #email-clean-panel .email-card:hover { border-color: #c6d4f5; box-shadow: 0 2px 8px rgba(26,115,232,.08); }
+    #email-clean-panel .avatar {
+      width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0; user-select: none;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px; font-weight: 700;
+    }
+    #email-clean-panel .email-main { flex: 1; min-width: 0; }
+    #email-clean-panel .email-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+    #email-clean-panel .sender {
+      font-weight: 600; font-size: 13.5px; color: #202124;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #email-clean-panel .date { font-size: 11px; color: #9aa0a6; white-space: nowrap; flex-shrink: 0; }
+    #email-clean-panel .addr {
+      font-size: 11px; color: #80868b; margin-top: 1px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #email-clean-panel .subject {
+      font-size: 13px; color: #3c4043; margin: 4px 0 2px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #email-clean-panel .snippet {
+      font-size: 12px; color: #5f6368; line-height: 1.35;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    #email-clean-panel .email-bottom {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px;
+    }
+    #email-clean-panel .email-meta { flex: 1; min-width: 0; }
+    #email-clean-panel .email-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; flex-shrink: 0; }
+    #email-clean-panel .category-badge {
+      display: inline-block; padding: 3px 9px; border-radius: 12px;
+      font-size: 11px; font-weight: 600; white-space: nowrap;
+    }
+    #email-clean-panel .category-badge.rule { background: #e8f0fe; color: #1a73e8; }
+    #email-clean-panel .category-badge.ai { background: #e1f3e1; color: #1e8e3e; }
+    #email-clean-panel .category-badge.personal { background: #fef7e0; color: #b06000; }
+    #email-clean-panel .category-badge.nomatch { background: #ececec; color: #5f6368; }
+    #email-clean-panel .category-badge.reason { background: #fce8e6; color: #c5221f; }
+    #email-clean-panel .ai-tag { font-size: 9.5px; color: #1e8e3e; font-weight: 700; margin-left: 4px; }
+    #email-clean-panel .btn-group { display: flex; gap: 6px; flex-shrink: 0; }
+    #email-clean-panel .email-bottom button {
+      padding: 5px 10px; border: 1px solid #dadce0; border-radius: 6px;
+      background: #fff; color: #202124; font-size: 12px; cursor: pointer; min-width: 62px;
+    }
+    #email-clean-panel .email-bottom button:hover { background: #f8f9fa; }
+    #email-clean-panel .email-bottom button.confirm { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+    #email-clean-panel .email-bottom button.confirm:hover { background: #1557b0; }
+    #email-clean-panel .email-bottom button.reject { color: #d93025; }
+    #email-clean-panel .email-bottom button.reject:hover { background: #fce8e6; }
+    #email-clean-panel .email-bottom button:disabled { background: #f1f3f4; color: #9aa0a6; border-color: #dadce0; cursor: not-allowed; }
+    #email-clean-panel .empty { text-align: center; color: #5f6368; padding: 24px 12px; font-size: 13px; line-height: 1.5; }
+    #email-clean-panel input[type="checkbox"] { width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; margin-top: 3px; }
+
+    #ec-toast {
+      position: fixed; right: 26px; bottom: 26px; z-index: 2147483647;
+      padding: 10px 14px; border-radius: 8px; max-width: 340px;
+      font: 13px system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color: #fff; background: #323232; box-shadow: 0 4px 16px rgba(0,0,0,.25);
+      display: none;
+    }
+    #ec-toast.success { background: #1e8e3e; }
+    #ec-toast.error { background: #c5221f; }
   `;
 }
 
@@ -413,7 +580,7 @@ function injectPanel() {
   const panel = document.createElement('div');
   panel.id = 'email-clean-panel';
   panel.style.cssText = `
-    position: fixed; top: 80px; right: 20px; width: 440px; max-height: 78vh;
+    position: fixed; top: 80px; right: 20px; width: 460px; height: min(78vh, 680px);
     background: #fff; border: 1px solid #dadce0; border-radius: 12px;
     box-shadow: 0 8px 32px rgba(0,0,0,0.25); z-index: 2147483647;
     display: flex; flex-direction: column;
@@ -437,6 +604,7 @@ function wirePanelEvents() {
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
   on('ec-close', removePanel);
   on('ec-minimize', minimizePanel);
+  on('ec-settings', () => chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS' }).catch(() => {}));
   on('ec-refresh', () => { extractEmails(); showView(activeTab); });
   on('ec-confirm-all', handleConfirmAll);
   on('ec-reject-all', handleRejectAll);
@@ -449,6 +617,19 @@ function wirePanelEvents() {
     testCb.addEventListener('change', () => {
       cleanupTestMode = testCb.checked;
       renderCleanup();
+    });
+  }
+
+  const selectAll = document.getElementById('ec-cleanup-selectall');
+  if (selectAll) {
+    selectAll.addEventListener('change', () => {
+      const boxes = [...document.querySelectorAll('#ec-cleanup-list input[type="checkbox"][data-id]')];
+      for (const cb of boxes) {
+        if (selectAll.checked) selectedForDelete.add(cb.dataset.id);
+        else selectedForDelete.delete(cb.dataset.id);
+        cb.checked = selectAll.checked;
+      }
+      updateCleanupSelectionUI();
     });
   }
 }
@@ -476,8 +657,8 @@ function showView(view) {
   const tabCleanup = document.getElementById('ec-tab-cleanup');
   if (!classifyView || !cleanupView) return;
 
-  classifyView.style.display = view === 'classify' ? 'block' : 'none';
-  cleanupView.style.display = view === 'cleanup' ? 'block' : 'none';
+  classifyView.style.display = view === 'classify' ? 'flex' : 'none';
+  cleanupView.style.display = view === 'cleanup' ? 'flex' : 'none';
   tabClassify.classList.toggle('active', view === 'classify');
   tabCleanup.classList.toggle('active', view === 'cleanup');
   updateAIStatus();
@@ -510,7 +691,7 @@ function restorePanel() {
   if (!panel) { panelInjected = false; panelMinimized = false; injectPanel(); return; }
   panelMinimized = false;
   panel.style.cssText = `
-    position: fixed; top: 80px; right: 20px; width: 440px; max-height: 78vh;
+    position: fixed; top: 80px; right: 20px; width: 460px; height: min(78vh, 680px);
     background: #fff; border: 1px solid #dadce0; border-radius: 12px;
     box-shadow: 0 8px 32px rgba(0,0,0,0.25); z-index: 2147483647;
     display: flex; flex-direction: column;
@@ -611,6 +792,10 @@ function renderPanel() {
 
   countEl.textContent = `${pending.length} email${pending.length !== 1 ? 's' : ''} to classify`;
   actions.style.display = 'flex';
+  const confirmAll = document.getElementById('ec-confirm-all');
+  const rejectAll = document.getElementById('ec-reject-all');
+  if (confirmAll) confirmAll.textContent = `Confirm All (${pending.length})`;
+  if (rejectAll) rejectAll.textContent = `Reject All (${pending.length})`;
   list.innerHTML = '';
 
   pending.forEach((email) => list.appendChild(makeEmailCard(email)));
@@ -622,7 +807,8 @@ function makeEmailCard(email) {
   card.dataset.emailId = email.id;
   card._email = email;
 
-  const rule = classifyRules(email);
+  const personal = looksPersonal(email);
+  const rule = personal ? personalSuggestion() : classifyRules(email);
   setCardContent(card, email, rule, !rule && settings.useLocalAI);
 
   if (!rule && settings.useLocalAI) {
@@ -638,13 +824,16 @@ function makeEmailCard(email) {
 function setCardContent(card, email, suggestion, analyzing) {
   card._suggestion = suggestion || null;
 
-  const badge = analyzing
-    ? `<span class="category-badge nomatch">Analyzing…</span>`
-    : suggestion
-      ? (suggestion.fromAI
-          ? `<span class="category-badge ai">${escapeHtml(suggestion.categoryName)}<span class="ai-tag">AI</span></span>`
-          : `<span class="category-badge rule">${escapeHtml(suggestion.categoryName)}</span>`)
-      : `<span class="category-badge nomatch">No match</span>`;
+  let badge;
+  if (analyzing) {
+    badge = `<span class="category-badge nomatch">Analyzing…</span>`;
+  } else if (suggestion) {
+    const badgeClass = suggestion.categoryId === 'personal' ? 'personal' : (suggestion.fromAI ? 'ai' : 'rule');
+    const aiTag = suggestion.fromAI ? '<span class="ai-tag">AI</span>' : '';
+    badge = `<span class="category-badge ${badgeClass}">${escapeHtml(suggestion.categoryName)}${aiTag}</span>`;
+  } else {
+    badge = `<span class="category-badge nomatch">No match</span>`;
+  }
 
   const actions = analyzing
     ? `<button class="reject" disabled>…</button>`
@@ -653,16 +842,22 @@ function setCardContent(card, email, suggestion, analyzing) {
          <button class="reject" data-action="reject">Reject</button>`
       : `<button class="reject" data-action="reject">Dismiss</button>`;
 
+  const initial = (email.sender || '?').trim().charAt(0).toUpperCase() || '?';
+  const hue = avatarHue(email.sender || '');
   card.innerHTML = `
-    <div class="email-meta">
-      <div class="sender">${escapeHtml(email.sender)}</div>
+    <div class="avatar" style="background: hsl(${hue}, 60%, 92%); color: hsl(${hue}, 45%, 35%);">${escapeHtml(initial)}</div>
+    <div class="email-main">
+      <div class="email-top">
+        <span class="sender">${escapeHtml(email.sender)}</span>
+        <span class="date">${formatDate(email.date)}</span>
+      </div>
+      ${email.senderEmail ? `<div class="addr">${escapeHtml(email.senderEmail)}</div>` : ''}
       <div class="subject">${escapeHtml(email.subject)}</div>
       <div class="snippet">${escapeHtml(email.snippet)}</div>
-      <div class="date">${formatDate(email.date)}</div>
-    </div>
-    <div class="email-actions">
-      ${badge}
-      <div class="btn-group">${actions}</div>
+      <div class="email-bottom">
+        ${badge}
+        <div class="btn-group">${actions}</div>
+      </div>
     </div>
   `;
 
@@ -699,6 +894,7 @@ async function renderCleanup() {
     ? { promo: 0, stale: 7 }
     : (AGE_THRESHOLDS[settings.deletionSensitivity] || AGE_THRESHOLDS.medium);
   const candidates = computeCandidates(current);
+  currentCleanupCandidates = candidates;
   lastCollectedSize = collectedEmails.size;
 
   const candidateIds = new Set(candidates.map((c) => c.email.id));
@@ -719,6 +915,7 @@ async function renderCleanup() {
       Tip: tick <b>“Include recent emails (testing)”</b> above to preview the Trash flow,
       or scroll your inbox and press ↻ to scan more mail.
     </div>`;
+    updateCleanupSelectionUI();
     return;
   }
 
@@ -746,9 +943,34 @@ async function renderCleanup() {
     cb.addEventListener('change', () => {
       if (cb.checked) selectedForDelete.add(email.id);
       else selectedForDelete.delete(email.id);
+      updateCleanupSelectionUI();
     });
 
     list.appendChild(card);
+  }
+
+  updateCleanupSelectionUI();
+}
+
+function updateCleanupSelectionUI() {
+  const total = currentCleanupCandidates.length;
+  const selected = currentCleanupCandidates.filter((c) => selectedForDelete.has(c.email.id)).length;
+
+  const selectAll = document.getElementById('ec-cleanup-selectall');
+  if (selectAll) {
+    selectAll.disabled = total === 0;
+    selectAll.checked = total > 0 && selected === total;
+    selectAll.indeterminate = selected > 0 && selected < total;
+  }
+
+  const selCount = document.getElementById('ec-cleanup-selected');
+  if (selCount) selCount.textContent = selected ? `${selected} selected` : '';
+
+  const trashBtn = document.getElementById('ec-trashed-btn');
+  if (trashBtn) {
+    trashBtn.textContent = selected
+      ? `Move ${selected} Selected to Trash`
+      : 'Move Selected to Trash';
   }
 }
 
@@ -834,7 +1056,7 @@ async function moveSelectedToTrash() {
 
   try {
   const ids = [...selectedForDelete];
-  if (ids.length === 0) { alert('Select at least one email to move to Trash.'); return; }
+  if (ids.length === 0) { showToast('Select at least one email to move to Trash.', 'error'); return; }
 
   extractEmails(); // refresh rowMap
 
@@ -850,13 +1072,13 @@ async function moveSelectedToTrash() {
   }
 
   if (selectedCount === 0) {
-    alert('Could not select the emails in Gmail. Try selecting them manually.');
+    showToast('Could not select the emails in Gmail. Try selecting them manually.', 'error');
     return;
   }
 
   const delBtn = await waitForToolbarButton('Delete');
   if (!delBtn) {
-    alert('Could not find Gmail\'s Delete button. Please delete manually.');
+    showToast("Could not find Gmail's Delete button. Please delete manually.", 'error');
     return;
   }
 
@@ -893,7 +1115,7 @@ async function moveSelectedToTrash() {
   const gone = ids.filter((id) => !present.has(id));
 
   if (gone.length === 0) {
-    alert('Gmail did not move the selected emails to Trash. Please select and delete them manually.');
+    showToast('Gmail did not move the selected emails to Trash. Please select and delete them manually.', 'error');
     console.log('[Email Clean] Delete failed: rows are still present.');
     return;
   }
@@ -919,13 +1141,15 @@ async function moveSelectedToTrash() {
 
   for (const id of gone) selectedForDelete.delete(id);
   console.log(`[Email Clean] Moved ${gone.length} email(s) to Trash. Reminder scheduled for day 29.`);
+  showToast(`Moved ${gone.length} email${gone.length !== 1 ? 's' : ''} to Trash`, 'success');
 
   await sleep(300);
   renderCleanup();
   } finally {
     if (trashBtn) {
       trashBtn.disabled = false;
-      trashBtn.textContent = 'Move Selected to Trash';
+      const n = selectedForDelete.size;
+      trashBtn.textContent = n ? `Move ${n} Selected to Trash` : 'Move Selected to Trash';
     }
   }
 }

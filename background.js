@@ -13,7 +13,7 @@ const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
   ACTIVITY: 'email_clean_activity',
   SETTINGS: 'email_clean_settings',
-  AI_CACHE: 'email_clean_ai_cache_v5',
+  AI_CACHE: 'email_clean_ai_cache_v6',
   TRASH: 'email_clean_trash',
 };
 
@@ -106,6 +106,7 @@ const CATEGORY_ID_MAP = {
   newsletters: { name: 'Newsletters & Promotions', ruleId: 'ai_newsletters' },
   social: { name: 'Social & Networking', ruleId: 'ai_social' },
   updates: { name: 'Account & Security Updates', ruleId: 'ai_updates' },
+  personal: { name: 'Personal & Academic', ruleId: 'ai_personal' },
 };
 
 // Robust parser: the small model often emits synonyms or invents labels.
@@ -113,6 +114,8 @@ const CATEGORY_ID_MAP = {
 function parseAIResponse(raw) {
   const lower = (raw || '').toLowerCase().trim();
   if (!lower) return null;
+
+  if (/(personal|academic|professor|faculty|assignment|thesis|dissertation|coursework)/.test(lower)) return 'personal';
 
   // Order matters: most specific first.
   if (/(shipping|delivery|delivered|shipped|tracking|package|parcel|courier|dispatch)/.test(lower)) return 'shipping';
@@ -127,12 +130,21 @@ function parseAIResponse(raw) {
 // When the model says "Other", make a best-effort guess from the email text.
 function fallbackCategory(email) {
   const sender = (email.sender || '').toLowerCase();
+  const addr = (email.senderEmail || '').toLowerCase();
+  const domain = addr.includes('@') ? addr.split('@')[1] : '';
   const text = `${email.sender || ''} ${email.subject || ''} ${email.snippet || ''}`.toLowerCase();
+
   if (/(tracking|shipped|shipment|delivery|package|parcel|courier|dispatch)/.test(text)) return 'shipping';
   if (/(receipt|invoice|payment received|billing|order confirmation|purchase|subscription|refund|amount paid)/.test(text)) return 'receipts';
   if (/(verification code|verify|sign-?in|password|security alert|account alert|two-factor|2fa)/.test(text)) return 'updates';
+
+  // Personal / academic signals come before newsletter keywords so a
+  // professor's project email isn't treated as a promotion.
+  if (/(\.edu|\.ac\.[a-z]{2}|\.edu\.[a-z]{2})$/.test(domain)) return 'personal';
+  if (/(professor|faculty|assignment|project evaluation|evaluation|course project|thesis|dissertation|semester|exam\b|marks|grade|invigilat|viva)/.test(text)) return 'personal';
+
   if (/(mentioned you|connection request|new message|replied|commented|followed|community|forum)/.test(text)) return 'social';
-  if (/(sale|discount|offer|deal|coupon|unsubscribe|newsletter|webinar|course|job alert|hiring|internship|competition|cash prize|opportunity)/.test(text)) return 'newsletters';
+  if (/(sale|discount|offer|deal|coupon|unsubscribe|newsletter|webinar|job alert|hiring|internship|competition|cash prize|opportunity)/.test(text)) return 'newsletters';
 
   // Sender-based hints for common services.
   if (/(discord|linkedin|twitter|facebook|instagram|reddit)/.test(sender)) return 'social';
@@ -191,7 +203,7 @@ async function classifyWithAI(email) {
   if (aiInflight.has(email.id)) return aiInflight.get(email.id);
 
   const from = email.senderEmail ? `${email.sender} <${email.senderEmail}>` : email.sender;
-  const prompt = `Classify this email into exactly one category: Receipts & Invoices, Shipping & Delivery, Newsletters & Promotions, Social & Networking, Account & Security Updates, or Other. Reply with ONLY the category name.
+  const prompt = `Classify this email into exactly one category: Receipts & Invoices, Shipping & Delivery, Newsletters & Promotions, Social & Networking, Account & Security Updates, Personal & Academic, or Other. Reply with ONLY the category name.
 
 From: ${from}
 Subject: ${email.subject}
@@ -327,6 +339,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chrome.storage.local.get(STORAGE_KEYS.SETTINGS).then((result) => {
         sendResponse(result[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS);
       });
+      return true;
+
+    case 'OPEN_OPTIONS':
+      chrome.runtime.openOptionsPage();
+      sendResponse({ ok: true });
       return true;
 
     case 'SAVE_SETTINGS':

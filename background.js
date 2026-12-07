@@ -33,6 +33,45 @@ const DEFAULT_SETTINGS = {
   reminderEnabled: true,
 };
 
+// --- Ollama Origin fix ---
+// Ollama rejects requests whose Origin is chrome-extension://… with HTTP 403.
+// Rewrite the Origin header on requests to Ollama to an origin it accepts.
+const OLLAMA_RULE_IDS = [9101, 9102];
+
+async function installOllamaOriginRule() {
+  if (!chrome.declarativeNetRequest) return;
+  const makeRule = (id, urlFilter) => ({
+    id,
+    priority: 1,
+    action: {
+      type: 'modifyHeaders',
+      requestHeaders: [
+        { header: 'origin', operation: 'set', value: 'http://localhost' },
+      ],
+    },
+    condition: {
+      urlFilter,
+      resourceTypes: ['xmlhttprequest', 'other'],
+    },
+  });
+
+  try {
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: OLLAMA_RULE_IDS,
+      addRules: [
+        makeRule(9101, '127.0.0.1:11434'),
+        makeRule(9102, 'localhost:11434'),
+      ],
+    });
+    console.log('[Email Clean] Ollama Origin-header rule installed.');
+  } catch (e) {
+    console.log('[Email Clean] Could not install Ollama header rule:', e.message);
+  }
+}
+
+installOllamaOriginRule();
+
+
 // --- Alarm setup ---
 
 function ensureTrashAlarm() {
@@ -50,11 +89,13 @@ chrome.runtime.onInstalled.addListener(async () => {
     await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
   }
   ensureTrashAlarm();
+  installOllamaOriginRule();
   console.log('[Email Clean] Background service worker started.');
 });
 
 chrome.runtime.onStartup.addListener(() => {
   ensureTrashAlarm();
+  installOllamaOriginRule();
 });
 
 // --- AI Classification via Ollama ---

@@ -68,11 +68,15 @@ AI results are cached locally so you don't re-call Ollama for the same email.
   `localhost` to IPv6 where Ollama isn't listening).
 - The panel header shows **AI on / AI off / AI unreachable**, so you don't need the
   console to know its state.
-- If requests are blocked by Ollama's origin policy, restart Ollama with:
+- Ollama rejects requests from `chrome-extension://` origins with **HTTP 403**. The
+  extension installs a `declarativeNetRequest` rule that rewrites the `Origin` header
+  on Ollama requests to `http://localhost`, which Ollama accepts. This happens
+  automatically on install/startup.
+- If it still fails, allow extension origins at the Ollama level and restart Ollama:
   ```powershell
   setx OLLAMA_ORIGINS "chrome-extension://*"
   ```
-  then quit and reopen the Ollama app.
+  then quit the Ollama app and reopen it.
 
 ## Options page
 

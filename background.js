@@ -17,7 +17,7 @@ const STORAGE_KEYS = {
   TRASH: 'email_clean_trash',
 };
 
-const OLLAMA_URL = 'http://localhost:11434/api/generate';
+const OLLAMA_URL = 'http://127.0.0.1:11434/api/generate';
 const OLLAMA_MODEL = 'qwen2.5:0.5b';
 
 const TRASH_ALARM = 'trash_reminder_daily';

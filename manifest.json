@@ -12,7 +12,8 @@
   ],
   "host_permissions": [
     "https://mail.google.com/*",
-    "http://localhost:11434/*"
+    "http://localhost:11434/*",
+    "http://127.0.0.1:11434/*"
   ],
   "background": {
     "service_worker": "background.js"

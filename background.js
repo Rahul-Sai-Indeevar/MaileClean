@@ -13,7 +13,7 @@ const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
   ACTIVITY: 'email_clean_activity',
   SETTINGS: 'email_clean_settings',
-  AI_CACHE: 'email_clean_ai_cache_v2',
+  AI_CACHE: 'email_clean_ai_cache_v3',
   TRASH: 'email_clean_trash',
 };
 
@@ -76,14 +76,24 @@ function parseAIResponse(raw) {
   return null;
 }
 
+// --- Serialize Ollama calls: one at a time to avoid flooding the small model ---
+let aiChain = Promise.resolve();
+function enqueueAI(task) {
+  const run = aiChain.then(() => task());
+  aiChain = run.then(() => {}, () => {});
+  return run;
+}
+
 async function classifyWithAI(email) {
   const settings = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   const s = settings[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
-  if (!s.useLocalAI) return null;
+  if (!s.useLocalAI) return { suggestion: null, status: 'disabled' };
 
   const cache = await chrome.storage.local.get(STORAGE_KEYS.AI_CACHE);
   const aiCache = cache[STORAGE_KEYS.AI_CACHE] || {};
-  if (email.id in aiCache) return aiCache[email.id];
+  if (email.id in aiCache) {
+    return { suggestion: aiCache[email.id], status: aiCache[email.id] ? 'cached' : 'cached-null' };
+  }
 
   const from = email.senderEmail ? `${email.sender} <${email.senderEmail}>` : email.sender;
   const prompt = `Classify this email into exactly one category: Receipts & Invoices, Shipping & Delivery, Newsletters & Promotions, Social & Networking, Account & Security Updates, or Other. Reply with ONLY the category name.
@@ -93,49 +103,50 @@ Subject: ${email.subject}
 Snippet: ${email.snippet}
 Category:`;
 
-  try {
-    const response = await fetch(OLLAMA_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: OLLAMA_MODEL,
-        prompt,
-        stream: false,
-        temperature: 0.1,
-      }),
-    });
+  return enqueueAI(async () => {
+    try {
+      const response = await fetch(OLLAMA_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: OLLAMA_MODEL,
+          prompt,
+          stream: false,
+          temperature: 0.1,
+        }),
+      });
 
-    if (!response.ok) {
-      console.log('[Email Clean] Ollama API returned', response.status);
-      return null;
-    }
+      if (!response.ok) {
+        return { suggestion: null, status: 'http', message: String(response.status) };
+      }
 
-    const data = await response.json();
-    const categoryId = parseAIResponse(data.response);
+      const data = await response.json();
+      const raw = (data.response || '').trim();
+      const categoryId = parseAIResponse(raw);
 
-    if (!categoryId) {
-      aiCache[email.id] = null;
+      if (!categoryId) {
+        aiCache[email.id] = null;
+        await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
+        return { suggestion: null, status: 'other', raw };
+      }
+
+      const suggestion = {
+        categoryId,
+        categoryName: CATEGORY_ID_MAP[categoryId].name,
+        confidence: 0.7,
+        ruleId: CATEGORY_ID_MAP[categoryId].ruleId,
+        fromAI: true,
+      };
+
+      aiCache[email.id] = suggestion;
       await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
-      console.log('[Email Clean] AI could not map response:', data.response);
-      return null;
+      console.log(`[Email Clean] AI classified: ${email.sender} → ${categoryId}`);
+      return { suggestion, status: 'ok', raw };
+    } catch (e) {
+      console.log('[Email Clean] Ollama not reachable (is it running?):', e.message);
+      return { suggestion: null, status: 'error', message: e.message };
     }
-
-    const suggestion = {
-      categoryId,
-      categoryName: CATEGORY_ID_MAP[categoryId].name,
-      confidence: 0.7,
-      ruleId: CATEGORY_ID_MAP[categoryId].ruleId,
-      fromAI: true,
-    };
-
-    aiCache[email.id] = suggestion;
-    await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
-    console.log(`[Email Clean] AI classified: ${email.sender} → ${categoryId}`);
-    return suggestion;
-  } catch (e) {
-    console.log('[Email Clean] Ollama not reachable (is it running?):', e.message);
-    return null;
-  }
+  });
 }
 
 // --- Trash reminder check (Phase 4) ---
@@ -233,9 +244,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
 
     case 'CLASSIFY_WITH_AI':
-      classifyWithAI(payload).then((result) => {
-        sendResponse({ suggestion: result });
-      });
+      classifyWithAI(payload)
+        .then((result) => sendResponse(result))
+        .catch((e) => sendResponse({ suggestion: null, status: 'error', message: String(e) }));
       return true;
 
     case 'CHECK_TRASH_NOW':

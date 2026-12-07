@@ -42,6 +42,8 @@ let selectedForDelete = new Set();
 let lastCollectedSize = -1;
 let lastScanCount = -1;
 let refreshTimer = null;
+let aiCooldownUntil = 0;
+const aiLogged = new Set();
 
 // --- Helpers ---
 
@@ -203,14 +205,41 @@ function classifyRules(email) {
 
 async function classifyWithAI(email) {
   if (!settings.useLocalAI) return null;
+  if (Date.now() < aiCooldownUntil) return null;
+
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'CLASSIFY_WITH_AI', payload: email });
-    const s = (response && response.suggestion) || null;
-    if (s) console.log('[Email Clean] AI →', email.sender, '=>', s.categoryName);
-    else console.log('[Email Clean] AI no-match/error →', email.sender);
-    return s;
+    const res = await chrome.runtime.sendMessage({ type: 'CLASSIFY_WITH_AI', payload: email });
+    const status = res && res.status;
+
+    if (res && res.suggestion) {
+      if (!aiLogged.has(email.id + ':ok')) {
+        console.log('[Email Clean] AI →', email.sender, '=>', res.suggestion.categoryName);
+        aiLogged.add(email.id + ':ok');
+      }
+      return res.suggestion;
+    }
+
+    if (status === 'error' || status === 'http') {
+      // Ollama unreachable / erroring — back off for 60s to avoid flooding
+      aiCooldownUntil = Date.now() + 60000;
+      if (!aiLogged.has('err')) {
+        console.log('[Email Clean] AI unreachable:', res.message || status, '— cooling down 60s');
+        aiLogged.add('err');
+      }
+      return null;
+    }
+
+    if (status === 'other') {
+      if (!aiLogged.has(email.id + ':other')) {
+        console.log('[Email Clean] AI said Other →', email.sender, '| raw:', (res.raw || '').slice(0, 80));
+        aiLogged.add(email.id + ':other');
+      }
+      return null;
+    }
+
+    return null;
   } catch (e) {
-    console.log('[Email Clean] AI error:', e.message);
+    console.log('[Email Clean] AI message error:', e.message);
     return null;
   }
 }
@@ -534,51 +563,73 @@ function renderPanel() {
   actions.style.display = 'flex';
   list.innerHTML = '';
 
-  pending.forEach(async (email) => {
-    const suggestion = await classifyEmail(email);
-    const card = document.createElement('div');
-    card.className = 'email-card';
-    card.dataset.emailId = email.id;
+  pending.forEach((email) => list.appendChild(makeEmailCard(email)));
+}
 
-    const isAI = suggestion && suggestion.fromAI;
-    const badgeClass = isAI ? 'ai' : suggestion ? 'rule' : 'nomatch';
-    const badgeText = suggestion ? suggestion.categoryName : 'No match';
-    const aiTag = isAI ? '<span class="ai-tag">AI</span>' : '';
+function makeEmailCard(email) {
+  const card = document.createElement('div');
+  card.className = 'email-card';
+  card.dataset.emailId = email.id;
+  card._email = email;
 
-    card.innerHTML = `
-      <div class="email-meta">
-        <div class="sender">${escapeHtml(email.sender)}</div>
-        <div class="subject">${escapeHtml(email.subject)}</div>
-        <div class="snippet">${escapeHtml(email.snippet)}</div>
-        <div class="date">${formatDate(email.date)}</div>
-      </div>
-      <div class="email-actions">
-        <span class="category-badge ${badgeClass}">${escapeHtml(badgeText)}${aiTag}</span>
-        <div class="btn-group">
-          ${suggestion
-            ? `<button class="confirm" data-action="confirm" data-id="${email.id}">Confirm</button>
-               <button class="reject" data-action="reject" data-id="${email.id}">Reject</button>`
-            : `<button class="reject" disabled>No suggestion</button>`}
-        </div>
-      </div>
-    `;
+  const rule = classifyRules(email);
+  setCardContent(card, email, rule, !rule && settings.useLocalAI);
 
+  if (!rule && settings.useLocalAI) {
+    classifyWithAI(email).then((s) => {
+      if (confirmed[email.id] || !card.isConnected) return;
+      setCardContent(card, email, s, false);
+    });
+  }
+
+  return card;
+}
+
+function setCardContent(card, email, suggestion, analyzing) {
+  card._suggestion = suggestion || null;
+
+  const badge = analyzing
+    ? `<span class="category-badge nomatch">Analyzing…</span>`
+    : suggestion
+      ? (suggestion.fromAI
+          ? `<span class="category-badge ai">${escapeHtml(suggestion.categoryName)}<span class="ai-tag">AI</span></span>`
+          : `<span class="category-badge rule">${escapeHtml(suggestion.categoryName)}</span>`)
+      : `<span class="category-badge nomatch">No match</span>`;
+
+  const actions = analyzing
+    ? `<button class="reject" disabled>…</button>`
+    : suggestion
+      ? `<button class="confirm" data-action="confirm">Confirm</button>
+         <button class="reject" data-action="reject">Reject</button>`
+      : `<button class="reject" disabled>No suggestion</button>`;
+
+  card.innerHTML = `
+    <div class="email-meta">
+      <div class="sender">${escapeHtml(email.sender)}</div>
+      <div class="subject">${escapeHtml(email.subject)}</div>
+      <div class="snippet">${escapeHtml(email.snippet)}</div>
+      <div class="date">${formatDate(email.date)}</div>
+    </div>
+    <div class="email-actions">
+      ${badge}
+      <div class="btn-group">${actions}</div>
+    </div>
+  `;
+
+  if (!card._wired) {
     const btnGroup = card.querySelector('.btn-group');
     btnGroup.addEventListener('click', async (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
       const action = btn.dataset.action;
-      const id = btn.dataset.id;
-      if (action === 'confirm' && id) {
-        const s = await classifyEmail(email);
-        if (s) await confirmEmail(id, s);
-      } else if (action === 'reject' && id) {
-        await rejectEmail(id);
+      if (action === 'confirm' && card._suggestion) {
+        await confirmEmail(email.id, card._suggestion);
+      } else if (action === 'reject') {
+        await rejectEmail(email.id);
       }
     });
-
-    list.appendChild(card);
-  });
+    card._wired = true;
+  }
 }
 
 // --- Cleanup actions (Phase 4) ---

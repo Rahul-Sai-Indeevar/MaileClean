@@ -44,6 +44,8 @@ let lastScanCount = -1;
 let refreshTimer = null;
 let aiCooldownUntil = 0;
 const aiLogged = new Set();
+const aiMemo = new Map();      // id -> resolved suggestion/null (session cache)
+const aiInflight = new Map();  // id -> promise (avoid duplicate requests)
 
 // --- Helpers ---
 
@@ -205,42 +207,56 @@ function classifyRules(email) {
 
 async function classifyWithAI(email) {
   if (!settings.useLocalAI) return null;
+  if (aiMemo.has(email.id)) return aiMemo.get(email.id);
+  if (aiInflight.has(email.id)) return aiInflight.get(email.id);
   if (Date.now() < aiCooldownUntil) return null;
 
+  const promise = (async () => {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'CLASSIFY_WITH_AI', payload: email });
+      const status = res && res.status;
+
+      if (res && res.suggestion) {
+        if (!aiLogged.has(email.id + ':ok')) {
+          console.log('[Email Clean] AI →', email.sender, '=>', res.suggestion.categoryName);
+          aiLogged.add(email.id + ':ok');
+        }
+        aiMemo.set(email.id, res.suggestion);
+        return res.suggestion;
+      }
+
+      if (status === 'cached-null' || status === 'other') {
+        if (status === 'other' && !aiLogged.has(email.id + ':other')) {
+          console.log('[Email Clean] AI said Other →', email.sender, '| raw:', (res.raw || '').slice(0, 80));
+          aiLogged.add(email.id + ':other');
+        }
+        aiMemo.set(email.id, null);
+        return null;
+      }
+
+      if (status === 'error' || status === 'http') {
+        // Ollama unreachable / erroring — back off for 60s to avoid flooding
+        aiCooldownUntil = Date.now() + 60000;
+        updateAIStatus();
+        if (!aiLogged.has('err')) {
+          console.log('[Email Clean] AI unreachable:', res.message || status, '— cooling down 60s');
+          aiLogged.add('err');
+        }
+        return null;
+      }
+
+      return null;
+    } catch (e) {
+      console.log('[Email Clean] AI message error:', e.message);
+      return null;
+    }
+  })();
+
+  aiInflight.set(email.id, promise);
   try {
-    const res = await chrome.runtime.sendMessage({ type: 'CLASSIFY_WITH_AI', payload: email });
-    const status = res && res.status;
-
-    if (res && res.suggestion) {
-      if (!aiLogged.has(email.id + ':ok')) {
-        console.log('[Email Clean] AI →', email.sender, '=>', res.suggestion.categoryName);
-        aiLogged.add(email.id + ':ok');
-      }
-      return res.suggestion;
-    }
-
-    if (status === 'error' || status === 'http') {
-      // Ollama unreachable / erroring — back off for 60s to avoid flooding
-      aiCooldownUntil = Date.now() + 60000;
-      if (!aiLogged.has('err')) {
-        console.log('[Email Clean] AI unreachable:', res.message || status, '— cooling down 60s');
-        aiLogged.add('err');
-      }
-      return null;
-    }
-
-    if (status === 'other') {
-      if (!aiLogged.has(email.id + ':other')) {
-        console.log('[Email Clean] AI said Other →', email.sender, '| raw:', (res.raw || '').slice(0, 80));
-        aiLogged.add(email.id + ':other');
-      }
-      return null;
-    }
-
-    return null;
-  } catch (e) {
-    console.log('[Email Clean] AI message error:', e.message);
-    return null;
+    return await promise;
+  } finally {
+    aiInflight.delete(email.id);
   }
 }
 
@@ -297,6 +313,7 @@ function buildPanelHTML() {
       <div>
         <div style="font-size: 16px; font-weight: 600;">Email Clean</div>
         <div id="ec-count" style="font-size: 13px; color: #5f6368;">0 emails to classify</div>
+        <div id="ec-ai-status" style="font-size: 11px; color: #9aa0a6;">AI off</div>
       </div>
       <div style="display: flex; gap: 2px; align-items: center;">
         <button id="ec-refresh" title="Re-scan emails" style="background: none; border: none; font-size: 16px; cursor: pointer; color: #5f6368; line-height: 1; padding: 0 4px;">↻</button>
@@ -419,6 +436,21 @@ function wirePanelEvents() {
   on('ec-trashed-btn', moveSelectedToTrash);
 }
 
+function updateAIStatus() {
+  const el = document.getElementById('ec-ai-status');
+  if (!el) return;
+  if (!settings.useLocalAI) {
+    el.textContent = 'AI off (enable in Options)';
+    el.style.color = '#9aa0a6';
+  } else if (Date.now() < aiCooldownUntil) {
+    el.textContent = 'AI unreachable — retrying soon';
+    el.style.color = '#d93025';
+  } else {
+    el.textContent = 'AI on (Qwen2.5-0.5B)';
+    el.style.color = '#1e8e3e';
+  }
+}
+
 function showView(view) {
   activeTab = view;
   const classifyView = document.getElementById('ec-view-classify');
@@ -431,6 +463,7 @@ function showView(view) {
   cleanupView.style.display = view === 'cleanup' ? 'block' : 'none';
   tabClassify.classList.toggle('active', view === 'classify');
   tabCleanup.classList.toggle('active', view === 'cleanup');
+  updateAIStatus();
 
   if (view === 'cleanup') renderCleanup();
   else renderPanel();
@@ -616,11 +649,11 @@ function setCardContent(card, email, suggestion, analyzing) {
     </div>
   `;
 
+  // Delegate on the card itself so buttons keep working after innerHTML updates.
   if (!card._wired) {
-    const btnGroup = card.querySelector('.btn-group');
-    btnGroup.addEventListener('click', async (e) => {
+    card.addEventListener('click', async (e) => {
       const btn = e.target.closest('button');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const action = btn.dataset.action;
       if (action === 'confirm' && card._suggestion) {
         await confirmEmail(email.id, card._suggestion);

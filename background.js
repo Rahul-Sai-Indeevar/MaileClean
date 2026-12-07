@@ -13,11 +13,14 @@ const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
   ACTIVITY: 'email_clean_activity',
   SETTINGS: 'email_clean_settings',
-  AI_CACHE: 'email_clean_ai_cache_v3',
+  AI_CACHE: 'email_clean_ai_cache_v4',
   TRASH: 'email_clean_trash',
 };
 
-const OLLAMA_URL = 'http://127.0.0.1:11434/api/generate';
+const OLLAMA_URLS = [
+  'http://127.0.0.1:11434/api/generate',
+  'http://localhost:11434/api/generate',
+];
 const OLLAMA_MODEL = 'qwen2.5:0.5b';
 
 const TRASH_ALARM = 'trash_reminder_daily';
@@ -84,6 +87,33 @@ function enqueueAI(task) {
   return run;
 }
 
+// Try each endpoint with a timeout so one hung request can't stall the queue.
+async function fetchOllama(body, timeoutMs = 30000) {
+  let lastError = null;
+  for (const url of OLLAMA_URLS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      return response;
+    } catch (e) {
+      clearTimeout(timer);
+      lastError = e;
+      console.log(`[Email Clean] Ollama fetch failed at ${url}:`, e.message);
+    }
+  }
+  throw lastError || new Error('Could not reach Ollama');
+}
+
+// De-duplicate concurrent requests for the same email.
+const aiInflight = new Map();
+
 async function classifyWithAI(email) {
   const settings = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   const s = settings[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
@@ -95,6 +125,8 @@ async function classifyWithAI(email) {
     return { suggestion: aiCache[email.id], status: aiCache[email.id] ? 'cached' : 'cached-null' };
   }
 
+  if (aiInflight.has(email.id)) return aiInflight.get(email.id);
+
   const from = email.senderEmail ? `${email.sender} <${email.senderEmail}>` : email.sender;
   const prompt = `Classify this email into exactly one category: Receipts & Invoices, Shipping & Delivery, Newsletters & Promotions, Social & Networking, Account & Security Updates, or Other. Reply with ONLY the category name.
 
@@ -103,17 +135,13 @@ Subject: ${email.subject}
 Snippet: ${email.snippet}
 Category:`;
 
-  return enqueueAI(async () => {
+  const promise = enqueueAI(async () => {
     try {
-      const response = await fetch(OLLAMA_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: OLLAMA_MODEL,
-          prompt,
-          stream: false,
-          temperature: 0.1,
-        }),
+      const response = await fetchOllama({
+        model: OLLAMA_MODEL,
+        prompt,
+        stream: false,
+        temperature: 0.1,
       });
 
       if (!response.ok) {
@@ -147,6 +175,28 @@ Category:`;
       return { suggestion: null, status: 'error', message: e.message };
     }
   });
+
+  aiInflight.set(email.id, promise);
+  try {
+    return await promise;
+  } finally {
+    aiInflight.delete(email.id);
+  }
+}
+
+// Lightweight health check used by the options page "Test AI" button.
+async function pingAI() {
+  try {
+    const response = await fetchOllama(
+      { model: OLLAMA_MODEL, prompt: 'Reply with exactly: OK', stream: false, temperature: 0 },
+      15000
+    );
+    if (!response.ok) return { ok: false, error: `HTTP ${response.status}` };
+    const data = await response.json();
+    return { ok: true, raw: (data.response || '').trim() };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 }
 
 // --- Trash reminder check (Phase 4) ---
@@ -247,6 +297,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       classifyWithAI(payload)
         .then((result) => sendResponse(result))
         .catch((e) => sendResponse({ suggestion: null, status: 'error', message: String(e) }));
+      return true;
+
+    case 'PING_AI':
+      pingAI().then((result) => sendResponse(result));
       return true;
 
     case 'CHECK_TRASH_NOW':

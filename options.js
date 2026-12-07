@@ -16,6 +16,8 @@ const toggleReminder = document.getElementById('toggleReminder');
 const btnAddCategory = document.getElementById('btnAddCategory');
 const newCategory = document.getElementById('newCategory');
 const saved = document.getElementById('saved');
+const btnTestAI = document.getElementById('btnTestAI');
+const aiTestResult = document.getElementById('aiTestResult');
 
 // Load settings
 chrome.storage.local.get(STORAGE_KEY).then((result) => {
@@ -41,6 +43,23 @@ function save() {
 toggleAI.addEventListener('change', save);
 sensitivity.addEventListener('change', save);
 toggleReminder.addEventListener('change', save);
+
+btnTestAI.addEventListener('click', () => {
+  aiTestResult.style.color = '#5f6368';
+  aiTestResult.textContent = 'Testing…';
+  chrome.runtime.sendMessage({ type: 'PING_AI' }).then((r) => {
+    if (r && r.ok) {
+      aiTestResult.style.color = '#1e8e3e';
+      aiTestResult.textContent = `Works — model replied: "${(r.raw || '').slice(0, 40)}"`;
+    } else {
+      aiTestResult.style.color = '#d93025';
+      aiTestResult.textContent = `Failed: ${(r && r.error) || 'unknown error'}`;
+    }
+  }).catch((e) => {
+    aiTestResult.style.color = '#d93025';
+    aiTestResult.textContent = `Failed: ${e.message}`;
+  });
+});
 
 btnAddCategory.addEventListener('click', () => {
   const name = newCategory.value.trim();

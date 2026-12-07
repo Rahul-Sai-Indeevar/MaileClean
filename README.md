@@ -56,6 +56,24 @@ The extension uses your local Qwen2.5-0.5B model via Ollama for emails that rule
 
 AI results are cached locally so you don't re-call Ollama for the same email.
 
+### Troubleshooting AI
+
+- Use the **Test AI connection** button on the Options page. It reports either
+  `Works — model replied: "OK"` or the exact failure reason.
+- Verify Ollama responds outside the browser:
+  ```powershell
+  Invoke-RestMethod -Uri http://127.0.0.1:11434/api/tags
+  ```
+- The extension tries both `127.0.0.1` and `localhost` (Windows sometimes resolves
+  `localhost` to IPv6 where Ollama isn't listening).
+- The panel header shows **AI on / AI off / AI unreachable**, so you don't need the
+  console to know its state.
+- If requests are blocked by Ollama's origin policy, restart Ollama with:
+  ```powershell
+  setx OLLAMA_ORIGINS "chrome-extension://*"
+  ```
+  then quit and reopen the Ollama app.
+
 ## Options page
 
 Available settings:

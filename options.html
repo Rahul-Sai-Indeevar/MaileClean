@@ -63,6 +63,11 @@
     <p class="hint">Off by default. Requires Ollama running locally with `qwen2.5:0.5b` pulled. Wired up in Phase 3.</p>
 
     <div class="row" style="margin-top:12px;">
+      <button type="button" id="btnTestAI" class="secondary">Test AI connection</button>
+      <span id="aiTestResult" class="hint" style="margin:0;"></span>
+    </div>
+
+    <div class="row" style="margin-top:12px;">
       <label for="sensitivity">Deletion suggestion sensitivity</label>
       <select id="sensitivity">
         <option value="low">Low — fewer suggestions</option>

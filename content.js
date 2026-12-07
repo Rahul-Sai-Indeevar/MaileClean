@@ -651,7 +651,7 @@ function setCardContent(card, email, suggestion, analyzing) {
     : suggestion
       ? `<button class="confirm" data-action="confirm">Confirm</button>
          <button class="reject" data-action="reject">Reject</button>`
-      : `<button class="reject" disabled>No suggestion</button>`;
+      : `<button class="reject" data-action="reject">Dismiss</button>`;
 
   card.innerHTML = `
     <div class="email-meta">
@@ -752,21 +752,87 @@ async function renderCleanup() {
   }
 }
 
+function isVisible(el) {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}
+
 function findToolbarButton(label) {
-  const sel = `div[role="toolbar"] [aria-label="${label}"], div[role="toolbar"] [data-tooltip="${label}"]`;
-  for (const el of document.querySelectorAll(sel)) {
-    const r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) return el;
+  const candidates = [
+    ...document.querySelectorAll(`div[role="toolbar"] [aria-label="${label}"]`),
+    ...document.querySelectorAll(`div[role="toolbar"] [data-tooltip="${label}"]`),
+    ...document.querySelectorAll(`[role="button"][aria-label="${label}"]`),
+    ...document.querySelectorAll(`[data-tooltip="${label}"]`),
+  ];
+  // Prefer an enabled, visible button.
+  for (const el of candidates) {
+    if (isVisible(el) && el.getAttribute('aria-disabled') !== 'true') return el;
   }
-  const any = document.querySelectorAll(`[role="button"][aria-label="${label}"], [data-tooltip="${label}"]`);
-  for (const el of any) {
-    const r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) return el;
+  for (const el of candidates) {
+    if (isVisible(el)) return el;
   }
   return null;
 }
 
+async function waitForToolbarButton(label, timeoutMs = 3000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const btn = findToolbarButton(label);
+    if (btn) return btn;
+    await sleep(150);
+  }
+  return null;
+}
+
+// Gmail's toolbar controls sometimes ignore a bare .click(), so send a full
+// pointer/mouse sequence at the element's center.
+function simulateRealClick(el) {
+  if (!el) return;
+  try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { /* ignore */ }
+  const r = el.getBoundingClientRect();
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  const opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 };
+  const down = { ...opts, buttons: 1 };
+  const up = { ...opts, buttons: 0 };
+  try { el.dispatchEvent(new PointerEvent('pointerdown', down)); } catch (e) { /* ignore */ }
+  el.dispatchEvent(new MouseEvent('mousedown', down));
+  try { el.dispatchEvent(new PointerEvent('pointerup', up)); } catch (e) { /* ignore */ }
+  el.dispatchEvent(new MouseEvent('mouseup', up));
+  el.dispatchEvent(new MouseEvent('click', up));
+}
+
+// Fresh scan of what is actually rendered right now.
+function renderedIds() {
+  const current = extractEmails();
+  return new Set(current.map((e) => e.id));
+}
+
+// Require two consecutive absent scans so a transient Gmail rerender
+// doesn't look like a successful delete.
+async function waitForRowsGone(ids, timeoutMs = 3000) {
+  const start = Date.now();
+  let absentStreak = 0;
+  while (Date.now() - start < timeoutMs) {
+    const present = renderedIds();
+    const anyPresent = ids.some((id) => present.has(id));
+    if (!anyPresent) {
+      absentStreak++;
+      if (absentStreak >= 2) return true;
+    } else {
+      absentStreak = 0;
+    }
+    await sleep(250);
+  }
+  return false;
+}
+
 async function moveSelectedToTrash() {
+  const trashBtn = document.getElementById('ec-trashed-btn');
+  if (trashBtn) { trashBtn.disabled = true; trashBtn.textContent = 'Moving to Trash…'; }
+
+  try {
   const ids = [...selectedForDelete];
   if (ids.length === 0) { alert('Select at least one email to move to Trash.'); return; }
 
@@ -775,7 +841,7 @@ async function moveSelectedToTrash() {
   let selectedCount = 0;
   for (const id of ids) {
     const row = rowMap.get(id);
-    if (!row) continue;
+    if (!row || !row.isConnected) continue;
     const cb = row.querySelector('div[role="checkbox"]');
     if (cb && cb.getAttribute('aria-checked') !== 'true') {
       cb.click();
@@ -788,18 +854,58 @@ async function moveSelectedToTrash() {
     return;
   }
 
-  await sleep(250);
-
-  const delBtn = findToolbarButton('Delete');
+  const delBtn = await waitForToolbarButton('Delete');
   if (!delBtn) {
     alert('Could not find Gmail\'s Delete button. Please delete manually.');
     return;
   }
-  delBtn.click();
-  await sleep(400);
+
+  console.log(
+    '[Email Clean] Clicking Delete:',
+    delBtn.getAttribute('aria-label') || delBtn.getAttribute('data-tooltip'),
+    delBtn.className
+  );
+  console.log('[Email Clean] Delete button HTML:', (delBtn.outerHTML || '').slice(0, 220));
+
+  simulateRealClick(delBtn);
+  let moved = await waitForRowsGone(ids, 3000);
+
+  if (!moved) {
+    console.log('[Email Clean] Delete click had no effect; retrying…');
+    const btn2 = await waitForToolbarButton('Delete');
+    if (btn2) simulateRealClick(btn2);
+    moved = await waitForRowsGone(ids, 3000);
+  }
+
+  if (!moved) {
+    // Last resort: Gmail's delete keyboard shortcut ("#"), if shortcuts are enabled.
+    try {
+      const ev = new KeyboardEvent('keydown', {
+        key: '#', code: 'Digit3', shiftKey: true, bubbles: true, cancelable: true,
+      });
+      (document.activeElement || document.body).dispatchEvent(ev);
+      document.dispatchEvent(ev);
+    } catch (e) { /* ignore */ }
+    moved = await waitForRowsGone(ids, 2500);
+  }
+
+  const present = renderedIds();
+  const gone = ids.filter((id) => !present.has(id));
+
+  if (gone.length === 0) {
+    alert('Gmail did not move the selected emails to Trash. Please select and delete them manually.');
+    console.log('[Email Clean] Delete failed: rows are still present.');
+    return;
+  }
+
+  if (gone.length < ids.length) {
+    console.log(
+      `[Email Clean] ${gone.length}/${ids.length} moved to Trash; ${ids.length - gone.length} still in the list.`
+    );
+  }
 
   const now = Date.now();
-  for (const id of ids) {
+  for (const id of gone) {
     const email = collectedEmails.get(id);
     trash[id] = {
       subject: email ? email.subject : '',
@@ -811,11 +917,17 @@ async function moveSelectedToTrash() {
   await saveTrash();
   chrome.runtime.sendMessage({ type: 'SAVE_TRASH', payload: trash }).catch(() => {});
 
-  selectedForDelete.clear();
-  console.log(`[Email Clean] Moved ${ids.length} email(s) to Trash. Reminder scheduled for day 29.`);
+  for (const id of gone) selectedForDelete.delete(id);
+  console.log(`[Email Clean] Moved ${gone.length} email(s) to Trash. Reminder scheduled for day 29.`);
 
   await sleep(300);
   renderCleanup();
+  } finally {
+    if (trashBtn) {
+      trashBtn.disabled = false;
+      trashBtn.textContent = 'Move Selected to Trash';
+    }
+  }
 }
 
 // --- Activity tracking ---

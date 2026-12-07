@@ -85,9 +85,10 @@ async function classifyWithAI(email) {
   const aiCache = cache[STORAGE_KEYS.AI_CACHE] || {};
   if (email.id in aiCache) return aiCache[email.id];
 
+  const from = email.senderEmail ? `${email.sender} <${email.senderEmail}>` : email.sender;
   const prompt = `Classify this email into exactly one category: Receipts & Invoices, Shipping & Delivery, Newsletters & Promotions, Social & Networking, Account & Security Updates, or Other. Reply with ONLY the category name.
 
-From: ${email.sender}
+From: ${from}
 Subject: ${email.subject}
 Snippet: ${email.snippet}
 Category:`;

@@ -40,14 +40,15 @@ let collectedEmails = new Map(); // id -> email (accumulated across scrolls/rere
 let recentOpened = new Set();
 let selectedForDelete = new Set();
 let lastCollectedSize = -1;
+let lastScanCount = -1;
 let refreshTimer = null;
 
 // --- Helpers ---
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-function stableId(sender, subject, date) {
-  const raw = (sender || '') + '||' + (subject || '') + '||' + (date || 0);
+function stableId(sender, subject, date, snippet) {
+  const raw = (sender || '') + '||' + (subject || '') + '||' + (date || 0) + '||' + (snippet || '').slice(0, 40);
   let hash = 0;
   for (let i = 0; i < raw.length; i++) {
     hash = ((hash << 5) - hash + raw.charCodeAt(i)) | 0;
@@ -71,7 +72,7 @@ function formatDate(ts) {
 // --- Email extraction (accumulating) ---
 
 const ROW_SELECTORS = [
-  'tr.zA', 'tr.zE',
+  'tr.zA, tr.zE',
   'div[role="main"] tr',
   'div[role="main"] [role="row"]',
   'table.F tr',
@@ -109,48 +110,65 @@ function extractEmails() {
     }
   }
 
-  console.log(
-    `[Email Clean] Scan: ${current.length} rows via "${usedSelector || 'none'}" | known total ${collectedEmails.size}`,
-    debugCounts
-  );
+  // Only log when the scan result changes, to avoid console flooding
+  if (current.length !== lastScanCount) {
+    console.log(
+      `[Email Clean] Scan: ${current.length} rows via "${usedSelector || 'none'}" | known total ${collectedEmails.size}`,
+      debugCounts
+    );
+    lastScanCount = current.length;
+  }
   return current;
 }
 
 function parseEmailRow(row) {
   try {
-    let id = row.getAttribute('id') || row.dataset.legacyMessageId;
+    // --- Sender ---
+    let senderName = '';
+    let senderEmail = '';
+    const senderEl = row.querySelector('span[email]');
+    if (senderEl) {
+      senderEmail = (senderEl.getAttribute('email') || '').trim();
+      senderName = (senderEl.getAttribute('name') || '').trim() || senderEl.textContent.trim();
+    }
+    if (!senderName && !senderEmail) {
+      const fallback = row.querySelector('.zF, .yW, .zW');
+      if (fallback) senderName = fallback.textContent.trim();
+    }
+    const sender = senderName || senderEmail || 'Unknown';
 
-    const textContent = row.textContent || '';
-
-    let sender = '';
-    const emailMatch = textContent.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-    if (emailMatch) {
-      sender = emailMatch[0];
+    // --- Subject ---
+    let subject = '';
+    const subjectEl = row.querySelector('.bog');
+    if (subjectEl) {
+      subject = subjectEl.textContent.trim();
     } else {
-      const lines = textContent.split('\n').map((l) => l.trim()).filter(Boolean);
-      sender = lines[0] || 'Unknown';
+      // Fallback: subject cell (.y6) but strip any leading sender text
+      const subjCell = row.querySelector('.y6');
+      if (subjCell) subject = subjCell.textContent.trim();
     }
 
-    let subject = '';
-    const subjectEl = row.querySelector('.y6, .bog') || row.querySelector('span');
-    if (subjectEl) subject = subjectEl.textContent.trim();
-
+    // --- Snippet ---
     let snippet = '';
-    const snippetEl = row.querySelector('.y2, .xT');
+    const snippetEl = row.querySelector('.y2');
     if (snippetEl) snippet = snippetEl.textContent.trim();
 
+    // --- Date (from the title attribute, e.g. "Sat, Dec 6, 2025, 11:00 AM") ---
     let date = null;
-    const dateEl = row.querySelector('.yP, .xW, .Wq, [data-timestamp]');
+    const dateEl = row.querySelector('.xW span[title], .xW[title], span[title]');
     if (dateEl) {
-      const ts = dateEl.getAttribute('data-timestamp');
-      if (ts) date = parseInt(ts, 10);
+      const titleRaw = dateEl.getAttribute('title') || dateEl.textContent || '';
+      const cleaned = titleRaw.replace(/\bat\b/gi, ' ').replace(/\s+/g, ' ').trim();
+      const parsed = Date.parse(cleaned);
+      if (!isNaN(parsed)) date = parsed;
     }
 
-    const unread = !row.classList.contains('zA') && row.querySelector('.wZ') === null;
+    // --- Read/unread: Gmail marks unread rows with class "zE" ---
+    const unread = row.classList.contains('zE');
 
-    if (!id) id = stableId(sender, subject, date);
+    const id = stableId(sender, subject, date, snippet);
 
-    return { id, sender, subject, snippet, date, unread };
+    return { id, sender, senderEmail, subject, snippet, date, unread };
   } catch (e) {
     return null;
   }

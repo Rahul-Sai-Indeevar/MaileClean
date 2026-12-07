@@ -13,7 +13,7 @@ const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
   ACTIVITY: 'email_clean_activity',
   SETTINGS: 'email_clean_settings',
-  AI_CACHE: 'email_clean_ai_cache_v4',
+  AI_CACHE: 'email_clean_ai_cache_v5',
   TRASH: 'email_clean_trash',
 };
 
@@ -108,15 +108,37 @@ const CATEGORY_ID_MAP = {
   updates: { name: 'Account & Security Updates', ruleId: 'ai_updates' },
 };
 
-// Robust parser: Qwen often wraps the category in extra text.
+// Robust parser: the small model often emits synonyms or invents labels.
+// Map anything recognizable onto our real categories.
 function parseAIResponse(raw) {
-  const lower = (raw || '').toLowerCase();
+  const lower = (raw || '').toLowerCase().trim();
   if (!lower) return null;
-  if (lower.includes('receipt') || lower.includes('invoice')) return 'receipts';
-  if (lower.includes('shipping') || lower.includes('delivery')) return 'shipping';
-  if (lower.includes('newsletter') || lower.includes('promotion')) return 'newsletters';
-  if (lower.includes('social') || lower.includes('networking')) return 'social';
-  if (lower.includes('account') || lower.includes('security')) return 'updates';
+
+  // Order matters: most specific first.
+  if (/(shipping|delivery|delivered|shipped|tracking|package|parcel|courier|dispatch)/.test(lower)) return 'shipping';
+  if (/(receipt|invoice|bill|payment|purchase|order|billing|subscription|transaction|refund|paid|money)/.test(lower)) return 'receipts';
+  if (/(social|networking|mention|connection|community|forum|comment|follow|invite|discord|linkedin|twitter|facebook|instagram)/.test(lower)) return 'social';
+  if (/(account|security|notification|update|alert|verification|verify|sign.?in|login|password|code)/.test(lower)) return 'updates';
+  if (/(newsletter|promotion|offer|sale|discount|deal|coupon|marketing|course|education|learning|job|career|hiring|internship|opportunity|competition|prize|digest)/.test(lower)) return 'newsletters';
+
+  return null;
+}
+
+// When the model says "Other", make a best-effort guess from the email text.
+function fallbackCategory(email) {
+  const sender = (email.sender || '').toLowerCase();
+  const text = `${email.sender || ''} ${email.subject || ''} ${email.snippet || ''}`.toLowerCase();
+  if (/(tracking|shipped|shipment|delivery|package|parcel|courier|dispatch)/.test(text)) return 'shipping';
+  if (/(receipt|invoice|payment received|billing|order confirmation|purchase|subscription|refund|amount paid)/.test(text)) return 'receipts';
+  if (/(verification code|verify|sign-?in|password|security alert|account alert|two-factor|2fa)/.test(text)) return 'updates';
+  if (/(mentioned you|connection request|new message|replied|commented|followed|community|forum)/.test(text)) return 'social';
+  if (/(sale|discount|offer|deal|coupon|unsubscribe|newsletter|webinar|course|job alert|hiring|internship|competition|cash prize|opportunity)/.test(text)) return 'newsletters';
+
+  // Sender-based hints for common services.
+  if (/(discord|linkedin|twitter|facebook|instagram|reddit)/.test(sender)) return 'social';
+  if (/(github|gitlab|google|microsoft|apple)/.test(sender)) return 'updates';
+  if (/(naukri|indeed|unstop|glassdoor|internshala)/.test(sender)) return 'newsletters';
+  if (/(bank|sbi|hdfc|icici|paytm|phonepe|razorpay)/.test(sender)) return 'receipts';
   return null;
 }
 
@@ -194,6 +216,21 @@ Category:`;
       const categoryId = parseAIResponse(raw);
 
       if (!categoryId) {
+        // Model said "Other"/unknown — try a keyword-based best guess.
+        const fbId = fallbackCategory(email);
+        if (fbId) {
+          const fbSuggestion = {
+            categoryId: fbId,
+            categoryName: CATEGORY_ID_MAP[fbId].name,
+            confidence: 0.4,
+            ruleId: CATEGORY_ID_MAP[fbId].ruleId,
+            fromAI: true,
+          };
+          aiCache[email.id] = fbSuggestion;
+          await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
+          console.log(`[Email Clean] AI fallback: ${email.sender} → ${fbId}`);
+          return { suggestion: fbSuggestion, status: 'fallback', raw };
+        }
         aiCache[email.id] = null;
         await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
         return { suggestion: null, status: 'other', raw };

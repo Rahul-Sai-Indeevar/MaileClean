@@ -39,6 +39,7 @@ let rowMap = new Map();          // id -> Gmail row element (current DOM)
 let collectedEmails = new Map(); // id -> email (accumulated across scrolls/rerenders)
 let recentOpened = new Set();
 let selectedForDelete = new Set();
+let cleanupTestMode = false;
 let lastCollectedSize = -1;
 let lastScanCount = -1;
 let refreshTimer = null;
@@ -275,24 +276,28 @@ const AGE_THRESHOLDS = {
 };
 
 function computeCandidates(emails) {
-  const t = AGE_THRESHOLDS[settings.deletionSensitivity] || AGE_THRESHOLDS.medium;
+  const base = AGE_THRESHOLDS[settings.deletionSensitivity] || AGE_THRESHOLDS.medium;
+  const t = cleanupTestMode ? { promo: 0, stale: 7 } : base;
   const candidates = [];
 
   for (const email of emails) {
-    if (confirmed[email.id] && confirmed[email.id].rejected) continue;
+    const conf = confirmed[email.id];
+    if (conf && conf.rejected) continue;
     if (recentOpened.has(email.id)) continue;
     if (!email.date) continue;
 
     const ageDays = (Date.now() - email.date) / DAY;
     const rule = classifyRules(email);
-    const cat = rule ? rule.categoryId : null;
+    const aiSug = aiMemo.get(email.id) || null;
+    const cat = (conf && conf.categoryId) || (rule && rule.categoryId) || (aiSug && aiSug.categoryId) || null;
+    const catName = (conf && conf.categoryName) || (rule && rule.categoryName) || (aiSug && aiSug.categoryName) || 'Mail';
 
     let eligible = false;
     let reason = '';
 
     if ((cat === 'newsletters' || cat === 'social') && ageDays >= t.promo) {
       eligible = true;
-      reason = `${rule.categoryName} · ${Math.round(ageDays)}d old`;
+      reason = `${catName} · ${Math.round(ageDays)}d old`;
     } else if (email.unread && ageDays >= t.stale) {
       eligible = true;
       reason = `Unread · ${Math.round(ageDays)}d old`;
@@ -340,6 +345,10 @@ function buildPanelHTML() {
         <div style="font-size: 13px; color: #5f6368; margin-bottom: 8px;">
           Suggested emails to move to Trash (category, age & your activity). Trash is emptied after 30 days — you'll be reminded on day 29.
         </div>
+        <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #3c4043; margin-bottom: 8px; cursor: pointer;">
+          <input type="checkbox" id="ec-cleanup-test" style="width: 14px; height: 14px; margin: 0;" />
+          Include recent emails (testing)
+        </label>
         <div id="ec-cleanup-list" style="padding: 0 0 12px; overflow-y: auto; max-height: 360px;"></div>
         <div id="ec-cleanup-actions" style="padding: 12px 0 0; border-top: 1px solid #dadce0; display: flex; gap: 8px; justify-content: flex-end;">
           <button id="ec-trashed-btn" style="color: #d93025;">Move Selected to Trash</button>
@@ -434,6 +443,14 @@ function wirePanelEvents() {
   on('ec-tab-classify', () => showView('classify'));
   on('ec-tab-cleanup', () => showView('cleanup'));
   on('ec-trashed-btn', moveSelectedToTrash);
+
+  const testCb = document.getElementById('ec-cleanup-test');
+  if (testCb) {
+    testCb.addEventListener('change', () => {
+      cleanupTestMode = testCb.checked;
+      renderCleanup();
+    });
+  }
 }
 
 function updateAIStatus() {
@@ -673,8 +690,14 @@ async function renderCleanup() {
   const countEl = document.getElementById('ec-count');
   if (!list) return;
 
+  const testCb = document.getElementById('ec-cleanup-test');
+  cleanupTestMode = !!(testCb && testCb.checked);
+
   await loadRecentOpened();
   const current = extractEmails();
+  const t = cleanupTestMode
+    ? { promo: 0, stale: 7 }
+    : (AGE_THRESHOLDS[settings.deletionSensitivity] || AGE_THRESHOLDS.medium);
   const candidates = computeCandidates(current);
   lastCollectedSize = collectedEmails.size;
 
@@ -688,7 +711,14 @@ async function renderCleanup() {
     : 'Nothing to clean up';
 
   if (candidates.length === 0) {
-    list.innerHTML = '<div class="empty">No deletion suggestions on this page. Scroll and press ↻ to scan more.</div>';
+    list.innerHTML = `<div class="empty">
+      No deletion suggestions on this page yet.<br><br>
+      Newsletters / Social mail must be older than <b>${t.promo} days</b>
+      (sensitivity: <b>${settings.deletionSensitivity}</b>).
+      <br><br>
+      Tip: tick <b>“Include recent emails (testing)”</b> above to preview the Trash flow,
+      or scroll your inbox and press ↻ to scan more mail.
+    </div>`;
     return;
   }
 

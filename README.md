@@ -125,6 +125,11 @@ The Options page **Deletion suggestion sensitivity** controls how aggressive sug
 - **Medium** — 60 days
 - **High** — 30 days
 
+Candidates now use your confirmed categories and AI categories (not just rules). Because a
+fresh inbox has nothing older than 30–90 days, the Cleanup tab can legitimately be empty.
+Tick **“Include recent emails (testing)”** in the Cleanup tab to ignore the age threshold
+and preview the Trash flow on recent mail.
+
 ### Day-29 trash reminder
 - Every email moved to Trash via Email Clean is timestamped
 - A daily `chrome.alarms` job checks for items approaching Gmail's 30-day permanent deletion

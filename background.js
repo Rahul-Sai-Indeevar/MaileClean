@@ -3,10 +3,16 @@
  *
  * Handles:
  *  - Message passing from content script / popup / options
- *  - chrome.storage for categories, confirmations, activity, AI cache, trash
+ *  - browser storage for categories, confirmations, activity, AI cache, trash
  *  - Local AI classification via Ollama (Phase 3)
- *  - Day-29 trash reminder via chrome.alarms + notifications (Phase 4)
+ *  - Day-29 trash reminder via browser alarms + notifications (Phase 4)
+ *
+ * Runs as a Chrome/Edge service worker and as a Firefox background page.
  */
+
+// Firefox exposes Promise-based APIs under `browser`; Chromium exposes them
+// under `chrome`. Using whichever exists keeps one codebase for all browsers.
+const ecApi = globalThis.browser || globalThis.chrome;
 
 const STORAGE_KEYS = {
   CATEGORIES: 'email_clean_categories',
@@ -40,7 +46,9 @@ const DEFAULT_SETTINGS = {
 const OLLAMA_RULE_IDS = [9101, 9102];
 
 async function installOllamaOriginRule() {
-  if (!chrome.declarativeNetRequest) return;
+  // Firefox does not apply DNR header rewrites to extension-originated fetches.
+  // Its local-AI path relies on the user starting Ollama with OLLAMA_ORIGINS set.
+  if (isFirefox() || !ecApi.declarativeNetRequest) return;
   const makeRule = (id, urlFilter) => ({
     id,
     priority: 1,
@@ -57,7 +65,7 @@ async function installOllamaOriginRule() {
   });
 
   try {
-    await chrome.declarativeNetRequest.updateDynamicRules({
+    await ecApi.declarativeNetRequest.updateDynamicRules({
       removeRuleIds: OLLAMA_RULE_IDS,
       addRules: [
         makeRule(9101, '127.0.0.1:11434'),
@@ -76,30 +84,51 @@ installOllamaOriginRule();
 // --- Alarm setup ---
 
 function ensureTrashAlarm() {
-  chrome.alarms.get(TRASH_ALARM).then((existing) => {
+  ecApi.alarms.get(TRASH_ALARM).then((existing) => {
     if (!existing) {
-      chrome.alarms.create(TRASH_ALARM, { periodInMinutes: 1440, delayInMinutes: 1 });
+      ecApi.alarms.create(TRASH_ALARM, { periodInMinutes: 1440, delayInMinutes: 1 });
       console.log('[Email Clean] Trash reminder alarm scheduled.');
     }
   });
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
-  const existing = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+ecApi.runtime.onInstalled.addListener(async () => {
+  const existing = await ecApi.storage.local.get(STORAGE_KEYS.SETTINGS);
   if (!existing[STORAGE_KEYS.SETTINGS]) {
-    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
+    await ecApi.storage.local.set({ [STORAGE_KEYS.SETTINGS]: DEFAULT_SETTINGS });
   }
   ensureTrashAlarm();
   installOllamaOriginRule();
   console.log('[Email Clean] Background service worker started.');
 });
 
-chrome.runtime.onStartup.addListener(() => {
+ecApi.runtime.onStartup.addListener(() => {
   ensureTrashAlarm();
   installOllamaOriginRule();
 });
 
 // --- AI Classification via Ollama ---
+
+// Firefox requires explicit consent before an extension may transmit email
+// content to an external process (including local Ollama). The options page
+// requests these optional permissions when AI is enabled; this is a guard in
+// case they were revoked later.
+const AI_DATA_TYPES = ['personalCommunications', 'websiteContent'];
+
+function isFirefox() {
+  return typeof ecApi.runtime.getBrowserInfo === 'function';
+}
+
+async function hasAIDataConsent() {
+  if (!isFirefox()) return true;
+  if (!ecApi.permissions || !ecApi.permissions.contains) return false;
+  try {
+    return await ecApi.permissions.contains({ data_collection: AI_DATA_TYPES });
+  } catch (e) {
+    console.log('[Email Clean] Could not check Firefox data consent:', e.message);
+    return false;
+  }
+}
 
 const CATEGORY_ID_MAP = {
   receipts: { name: 'Receipts & Invoices', ruleId: 'ai_receipts' },
@@ -187,19 +216,28 @@ async function fetchOllama(body, timeoutMs = 30000) {
   throw lastError || new Error('Could not reach Ollama');
 }
 
+function formatOllamaError(e) {
+  const message = e && e.message ? e.message : String(e);
+  if (isFirefox() && /NetworkError|Failed to fetch|Network request failed/i.test(message)) {
+    return 'Firefox could not reach Ollama. Start Ollama with OLLAMA_ORIGINS=* and try again.';
+  }
+  return message;
+}
+
 // De-duplicate concurrent requests for the same email.
 const aiInflight = new Map();
 
 async function classifyWithAI(email) {
-  const settings = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+  const settings = await ecApi.storage.local.get(STORAGE_KEYS.SETTINGS);
   const s = settings[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
   if (!s.useLocalAI) return { suggestion: null, status: 'disabled' };
+  if (!(await hasAIDataConsent())) return { suggestion: null, status: 'consent' };
 
   const model = (s.aiModel || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
   // Include the model in the cache key so switching models re-classifies.
   const cacheKey = `${model}::${email.id}`;
 
-  const cache = await chrome.storage.local.get(STORAGE_KEYS.AI_CACHE);
+  const cache = await ecApi.storage.local.get(STORAGE_KEYS.AI_CACHE);
   const aiCache = cache[STORAGE_KEYS.AI_CACHE] || {};
   if (cacheKey in aiCache) {
     return { suggestion: aiCache[cacheKey], status: aiCache[cacheKey] ? 'cached' : 'cached-null' };
@@ -244,12 +282,12 @@ Category:`;
             fromAI: true,
           };
           aiCache[cacheKey] = fbSuggestion;
-          await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
+          await ecApi.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
           console.log(`[Email Clean] AI fallback: ${email.sender} → ${fbId}`);
           return { suggestion: fbSuggestion, status: 'fallback', raw };
         }
         aiCache[cacheKey] = null;
-        await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
+        await ecApi.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
         return { suggestion: null, status: 'other', raw };
       }
 
@@ -262,12 +300,12 @@ Category:`;
       };
 
       aiCache[cacheKey] = suggestion;
-      await chrome.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
+      await ecApi.storage.local.set({ [STORAGE_KEYS.AI_CACHE]: aiCache });
       console.log(`[Email Clean] AI classified: ${email.sender} → ${categoryId}`);
       return { suggestion, status: 'ok', raw };
     } catch (e) {
       console.log('[Email Clean] Ollama not reachable (is it running?):', e.message);
-      return { suggestion: null, status: 'error', message: e.message };
+      return { suggestion: null, status: 'error', message: formatOllamaError(e) };
     }
   });
 
@@ -282,7 +320,7 @@ Category:`;
 // Lightweight health check used by the options page "Test AI" button.
 async function pingAI() {
   try {
-    const stored = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+    const stored = await ecApi.storage.local.get(STORAGE_KEYS.SETTINGS);
     const s = stored[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
     const model = (s.aiModel || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
     const response = await fetchOllama(
@@ -293,14 +331,14 @@ async function pingAI() {
     const data = await response.json();
     return { ok: true, raw: (data.response || '').trim(), model };
   } catch (e) {
-    return { ok: false, error: e.message };
+    return { ok: false, error: formatOllamaError(e) };
   }
 }
 
 // --- Trash reminder check (Phase 4) ---
 
 async function checkTrashReminders() {
-  const data = await chrome.storage.local.get([STORAGE_KEYS.TRASH, STORAGE_KEYS.SETTINGS]);
+  const data = await ecApi.storage.local.get([STORAGE_KEYS.TRASH, STORAGE_KEYS.SETTINGS]);
   const settings = data[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
   if (!settings.reminderEnabled) return;
 
@@ -321,9 +359,9 @@ async function checkTrashReminders() {
   }
 
   if (dueCount > 0) {
-    await chrome.storage.local.set({ [STORAGE_KEYS.TRASH]: trash });
+    await ecApi.storage.local.set({ [STORAGE_KEYS.TRASH]: trash });
     try {
-      await chrome.notifications.create(`email_clean_trash_${Date.now()}`, {
+      await ecApi.notifications.create(`email_clean_trash_${Date.now()}`, {
         type: 'basic',
         iconUrl: 'icons/icon48.png',
         title: 'Email Clean — Trash check',
@@ -339,58 +377,58 @@ async function checkTrashReminders() {
 
 // --- Message handling ---
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+ecApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const { type, payload } = message;
 
   switch (type) {
     case 'GET_SETTINGS':
-      chrome.storage.local.get(STORAGE_KEYS.SETTINGS).then((result) => {
+      ecApi.storage.local.get(STORAGE_KEYS.SETTINGS).then((result) => {
         sendResponse(result[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS);
       });
       return true;
 
     case 'OPEN_OPTIONS':
-      chrome.runtime.openOptionsPage();
+      ecApi.runtime.openOptionsPage();
       sendResponse({ ok: true });
       return true;
 
     case 'SAVE_SETTINGS':
-      chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: payload }).then(() => {
+      ecApi.storage.local.set({ [STORAGE_KEYS.SETTINGS]: payload }).then(() => {
         sendResponse({ ok: true });
       });
       return true;
 
     case 'GET_CONFIRMED':
-      chrome.storage.local.get(STORAGE_KEYS.CONFIRMED).then((result) => {
+      ecApi.storage.local.get(STORAGE_KEYS.CONFIRMED).then((result) => {
         sendResponse(result[STORAGE_KEYS.CONFIRMED] || {});
       });
       return true;
 
     case 'SAVE_CONFIRMED':
-      chrome.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: payload }).then(() => {
+      ecApi.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: payload }).then(() => {
         sendResponse({ ok: true });
       });
       return true;
 
     case 'LOG_ACTIVITY':
-      chrome.storage.local.get(STORAGE_KEYS.ACTIVITY).then((result) => {
+      ecApi.storage.local.get(STORAGE_KEYS.ACTIVITY).then((result) => {
         const activity = result[STORAGE_KEYS.ACTIVITY] || [];
         activity.push(payload);
         if (activity.length > 500) activity.splice(0, activity.length - 500);
-        chrome.storage.local.set({ [STORAGE_KEYS.ACTIVITY]: activity }).then(() => {
+        ecApi.storage.local.set({ [STORAGE_KEYS.ACTIVITY]: activity }).then(() => {
           sendResponse({ ok: true });
         });
       });
       return true;
 
     case 'GET_TRASH':
-      chrome.storage.local.get(STORAGE_KEYS.TRASH).then((result) => {
+      ecApi.storage.local.get(STORAGE_KEYS.TRASH).then((result) => {
         sendResponse(result[STORAGE_KEYS.TRASH] || {});
       });
       return true;
 
     case 'SAVE_TRASH':
-      chrome.storage.local.set({ [STORAGE_KEYS.TRASH]: payload }).then(() => {
+      ecApi.storage.local.set({ [STORAGE_KEYS.TRASH]: payload }).then(() => {
         ensureTrashAlarm();
         sendResponse({ ok: true });
       });
@@ -415,7 +453,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-chrome.alarms.onAlarm.addListener((alarm) => {
+ecApi.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === TRASH_ALARM) {
     console.log('[Email Clean] Daily trash-reminder alarm fired.');
     checkTrashReminders();

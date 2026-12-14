@@ -1,4 +1,7 @@
-# Chrome Web Store listing — Email Clean
+# Browser store listings — Email Clean
+
+This copy works for the Chrome Web Store, Microsoft Edge Add-ons, and Firefox Add-ons
+(AMO), with the small store-specific notes at the end.
 
 ## Basic details
 
@@ -44,8 +47,8 @@ Email Clean helps you keep Gmail organised without handing your inbox to a cloud
 - Follows your operating system's light or dark mode.
 
 **Requirements**
-- Gmail in Chrome.
-- Optional local AI: install Ollama and pull a model.
+- Gmail in Chrome, Microsoft Edge, or Firefox 140+.
+- Optional local AI: install Ollama and pull a model. On Firefox, Ollama must be started with `OLLAMA_ORIGINS=*` so its CORS check accepts the extension; Chrome and Edge do not need this setting.
 
 ## Single purpose
 
@@ -59,7 +62,7 @@ reminder before permanent deletion.
 | `storage` | Save settings, confirmed/rejected categories, activity history, cached AI results, and Trash timestamps locally. |
 | `alarms` | Run a daily check for Trash items reaching day 29. |
 | `notifications` | Show the day-29 reminder before Gmail permanently deletes Trash. |
-| `declarativeNetRequest` | Rewrite the `Origin` request header only for local Ollama requests. Ollama rejects `chrome-extension://` origins with HTTP 403. |
+| `declarativeNetRequest` | Chrome/Edge only: rewrite the `Origin` request header only for local Ollama requests. Ollama rejects extension origins (`chrome-extension://`) with HTTP 403. The Firefox package omits this permission and relies on Ollama's `OLLAMA_ORIGINS` setting instead. |
 | Host: `https://mail.google.com/*` | Inject the Email Clean panel and read the rendered Gmail row metadata (sender, subject, snippet, date, unread state) to classify and move mail. |
 | Host: `http://localhost:11434/*`, `http://127.0.0.1:11434/*` | Allow optional local AI classification through the user's own Ollama server. |
 
@@ -68,10 +71,15 @@ No `tabs` permission is requested. The extension does not read browsing history.
 ## Data usage disclosure
 
 - Does the extension collect or transmit user data to the developer? **No.**
-- Email metadata is processed locally and stored in `chrome.storage.local`.
+- Email metadata is processed locally and stored in browser extension storage.
 - Optional AI requests go only to the user's local Ollama server.
 - No data is sold, shared, or used for advertising, analytics, or creditworthiness.
 - No remote code is loaded; all JavaScript is bundled in the package.
+- **Firefox:** local AI uses the optional `personalCommunications` and `websiteContent`
+  data permissions because snippets are handed to the local Ollama process. Declining
+  the permission leaves AI off and does not affect the rest of the extension. Firefox
+  users also need `OLLAMA_ORIGINS=*` set before starting Ollama because Firefox does not
+  apply header rewrites to extension-originated requests.
 
 ## Remote code
 
@@ -79,7 +87,8 @@ No `tabs` permission is requested. The extension does not read browsing history.
 
 ## Screenshots to capture
 
-The Chrome Web Store requires at least one screenshot (1280×800 or 640×400 recommended).
+Each store requires at least one screenshot; 1280×800 is accepted by Chrome, Edge, and
+Firefox. A 640×400 or 640×480 alternative may be used where a store asks for it.
 
 1. **Classify tab** in light mode, showing the category badges and Confirm/Reject buttons.
 2. **Classify tab** in dark mode.
@@ -98,14 +107,28 @@ Use a demo Gmail account; do not include real personal email addresses or conten
 - **Distribution:** public.
 - **Pricing:** free.
 
+## Store-specific notes
+
+- **Chrome Web Store:** use `dist/email-clean-chrome-v1.1.0.zip`; developer account and
+  one-time registration fee required.
+- **Microsoft Edge Add-ons:** use `dist/email-clean-edge-v1.1.0.zip` (identical to the
+  Chrome package); free Partner Center developer registration. Do not include “Chrome”
+  in the Edge listing name or description.
+- **Firefox Add-ons (AMO):** use `dist/email-clean-firefox-v1.1.0.zip`; free developer
+  account. The package includes `browser_specific_settings` with the add-on ID and the
+  required no-required-data / optional-AI data declarations. It uses a background page
+  instead of a service worker and omits `declarativeNetRequest`. Mention the optional
+  `OLLAMA_ORIGINS=*` setup in the Firefox listing/support notes. AMO signs the package
+  before permanent installation.
+
 ## Publishing checklist
 
-1. Create a Chrome Web Store developer account and pay the one-time registration fee.
-2. Run `./build.ps1` and upload `dist/email-clean-v1.1.0.zip`.
-3. Add the listing text, screenshots, category, and privacy policy URL.
-4. Complete the privacy practices questionnaire using the notes above.
+1. Host `PRIVACY.md` publicly and copy the URL.
+2. Run `./build.ps1`; upload the matching ZIP for each store.
+3. Add the listing text, screenshots, category, support URL, and privacy policy URL.
+4. Complete each store's data-usage/privacy questionnaire using the notes above.
 5. Submit for review.
-6. After approval, update the README with the store link.
+6. After approval, update the README with the store links.
 
-The developer account, payment, screenshots, and final submission must be completed by the
+The developer accounts, screenshots, and final submissions must be completed by the
 repository owner; the files in this repo are ready for that process.

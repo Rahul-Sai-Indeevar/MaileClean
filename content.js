@@ -13,6 +13,9 @@
 const HOST = 'mail.google.com';
 const DAY = 24 * 60 * 60 * 1000;
 
+// Firefox exposes Promise-based APIs under `browser`; Chromium uses `chrome`.
+const ecApi = globalThis.browser || globalThis.chrome;
+
 const STORAGE_KEYS = {
   CONFIRMED: 'email_clean_confirmed',
   TRASH: 'email_clean_trash',
@@ -45,6 +48,7 @@ let lastCollectedSize = -1;
 let lastScanCount = -1;
 let refreshTimer = null;
 let aiCooldownUntil = 0;
+let aiConsentMissing = false;
 const aiLogged = new Set();
 const aiMemo = new Map();      // id -> resolved suggestion/null (session cache)
 const aiInflight = new Map();  // id -> promise (avoid duplicate requests)
@@ -274,7 +278,7 @@ async function classifyWithAI(email) {
 
   const promise = (async () => {
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'CLASSIFY_WITH_AI', payload: email });
+      const res = await ecApi.runtime.sendMessage({ type: 'CLASSIFY_WITH_AI', payload: email });
       const status = res && res.status;
 
       if (res && res.suggestion) {
@@ -284,6 +288,14 @@ async function classifyWithAI(email) {
         }
         aiMemo.set(email.id, res.suggestion);
         return res.suggestion;
+      }
+
+      if (status === 'consent') {
+        // Firefox: email content may only be sent after the user accepts the
+        // optional data-collection permission in the options page.
+        aiConsentMissing = true;
+        updateAIStatus();
+        return null;
       }
 
       if (status === 'cached-null' || status === 'other') {
@@ -688,7 +700,7 @@ function wirePanelEvents() {
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
   on('ec-close', removePanel);
   on('ec-minimize', minimizePanel);
-  on('ec-settings', () => chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS' }).catch(() => {}));
+  on('ec-settings', () => ecApi.runtime.sendMessage({ type: 'OPEN_OPTIONS' }).catch(() => {}));
   on('ec-refresh', () => { extractEmails(); showView(activeTab); });
   on('ec-confirm-all', handleConfirmAll);
   on('ec-reject-all', handleRejectAll);
@@ -725,6 +737,9 @@ function updateAIStatus() {
   if (!settings.useLocalAI) {
     el.textContent = 'AI off (enable in Options)';
     el.classList.add('state-off');
+  } else if (aiConsentMissing) {
+    el.textContent = 'AI permission needed (Options)';
+    el.classList.add('state-error');
   } else if (Date.now() < aiCooldownUntil) {
     el.textContent = 'AI unreachable — retrying soon';
     el.classList.add('state-error');
@@ -801,14 +816,15 @@ function removePanel() {
 
 // --- Storage helpers ---
 
-async function loadConfirmed() { confirmed = (await chrome.storage.local.get(STORAGE_KEYS.CONFIRMED))[STORAGE_KEYS.CONFIRMED] || {}; }
-async function saveConfirmed() { await chrome.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: confirmed }); }
-async function loadTrash() { trash = (await chrome.storage.local.get(STORAGE_KEYS.TRASH))[STORAGE_KEYS.TRASH] || {}; }
-async function saveTrash() { await chrome.storage.local.set({ [STORAGE_KEYS.TRASH]: trash }); }
+async function loadConfirmed() { confirmed = (await ecApi.storage.local.get(STORAGE_KEYS.CONFIRMED))[STORAGE_KEYS.CONFIRMED] || {}; }
+async function saveConfirmed() { await ecApi.storage.local.set({ [STORAGE_KEYS.CONFIRMED]: confirmed }); }
+async function loadTrash() { trash = (await ecApi.storage.local.get(STORAGE_KEYS.TRASH))[STORAGE_KEYS.TRASH] || {}; }
+async function saveTrash() { await ecApi.storage.local.set({ [STORAGE_KEYS.TRASH]: trash }); }
 async function loadSettings() {
   const previousModel = settings.aiModel || 'qwen2.5:0.5b';
-  const r = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
+  const r = await ecApi.storage.local.get(STORAGE_KEYS.SETTINGS);
   settings = r[STORAGE_KEYS.SETTINGS] || settings;
+  aiConsentMissing = false;
   const nextModel = settings.aiModel || 'qwen2.5:0.5b';
   if (nextModel !== previousModel) {
     // Drop this session's AI results so the new model is used.
@@ -817,7 +833,7 @@ async function loadSettings() {
   }
 }
 async function loadRecentOpened() {
-  const r = await chrome.storage.local.get('email_clean_activity');
+  const r = await ecApi.storage.local.get('email_clean_activity');
   const activity = r['email_clean_activity'] || [];
   const cutoff = Date.now() - 7 * DAY;
   recentOpened = new Set();
@@ -1233,7 +1249,7 @@ async function moveSelectedToTrash() {
     };
   }
   await saveTrash();
-  chrome.runtime.sendMessage({ type: 'SAVE_TRASH', payload: trash }).catch(() => {});
+  ecApi.runtime.sendMessage({ type: 'SAVE_TRASH', payload: trash }).catch(() => {});
 
   for (const id of gone) selectedForDelete.delete(id);
   console.log(`[Email Clean] Moved ${gone.length} email(s) to Trash. Reminder scheduled for day 29.`);
@@ -1255,7 +1271,7 @@ async function moveSelectedToTrash() {
 document.addEventListener('click', (e) => {
   const row = e.target.closest('tr.zA, tr.zE, div.zA, div.yK');
   if (row && row.dataset && row.dataset.ecId) {
-    chrome.runtime.sendMessage({
+    ecApi.runtime.sendMessage({
       type: 'LOG_ACTIVITY',
       payload: { emailId: row.dataset.ecId, action: 'open', timestamp: Date.now() },
     }).catch(() => {});
@@ -1272,7 +1288,7 @@ function reportState() {
     visibleEmailRows: emails.length,
     timestamp: Date.now(),
   };
-  chrome.runtime.sendMessage({ type: 'PAGE_STATE', payload: state }).catch(() => {});
+  ecApi.runtime.sendMessage({ type: 'PAGE_STATE', payload: state }).catch(() => {});
   return state;
 }
 
@@ -1330,7 +1346,7 @@ const observer = new MutationObserver(() => {
 
 observer.observe(document.documentElement, { childList: true, subtree: true });
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+ecApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'GET_PAGE_STATE') sendResponse(reportState());
 });
 

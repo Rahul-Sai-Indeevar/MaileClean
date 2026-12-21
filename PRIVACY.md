@@ -53,7 +53,7 @@ account data. It does not use the Gmail API.
   for requests to the local Ollama server (`localhost` / `127.0.0.1`), because Ollama
   rejects `chrome-extension://` origins with HTTP 403. The Firefox package does not
   request this permission; Firefox users can instead start Ollama with
-  `OLLAMA_ORIGINS=*` so its CORS check accepts the extension.
+  `OLLAMA_ORIGINS=moz-extension://*` so its CORS check accepts the extension.
 - **Host permission for `https://mail.google.com/*`** — inject the panel and read the
   rendered Gmail list so you can classify and move mail.
 - **Host permissions for localhost Ollama** — allow the optional local AI requests.

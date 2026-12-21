@@ -23,7 +23,7 @@ Browser extension (Manifest V3) that organises and personalises your email.
 |---------|--------|-----------------|-------|
 | Chrome | ✅ Supported | 121+ | MV3 service worker |
 | Microsoft Edge | ✅ Supported | Current Chromium Edge | Same package as Chrome |
-| Firefox | ✅ Supported | 140+ | MV3 background page + required Firefox data-consent flow; local AI also needs `OLLAMA_ORIGINS=*` |
+| Firefox | ✅ Supported | 140+ | MV3 background page + required Firefox data-consent flow; local AI also needs `OLLAMA_ORIGINS=moz-extension://*` |
 
 Edge is Chromium-based, so it runs the same build as Chrome. Firefox uses a background
 page instead of a service worker; `build.ps1` creates a Firefox-specific package and
@@ -100,13 +100,14 @@ AI results are cached locally per model, so switching models re-classifies uncer
   `http://localhost`, which Ollama accepts. This happens automatically on install/startup.
 - Firefox does not apply header-rewrite rules to extension-originated requests, so
   Firefox users must allow the extension at the Ollama level. Start Ollama with
-  `OLLAMA_ORIGINS=*` and restart it:
+  `OLLAMA_ORIGINS=moz-extension://*` and restart it:
   ```powershell
-  setx OLLAMA_ORIGINS "*"
+  setx OLLAMA_ORIGINS "moz-extension://*"
   ```
-  then quit the Ollama app and reopen it. The **Test AI connection** button reports a
-  Firefox-specific message if this setting is missing. The setting is only needed on
-  Firefox; Chrome and Edge work without it.
+  Then **fully quit Ollama** (including the system-tray icon), reopen it, and try again.
+  `setx` only affects processes started after the command. The **Test AI connection**
+  button reports a Firefox-specific message if this setting is missing. The setting is
+  only needed on Firefox; Chrome and Edge work without it.
 - On Firefox, turning on local AI asks for Firefox's optional
   **personal communications / website content** data permission. That permission is
   required because subject lines and snippets are sent to the Ollama process running on

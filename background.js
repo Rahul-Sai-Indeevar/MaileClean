@@ -219,7 +219,7 @@ async function fetchOllama(body, timeoutMs = 30000) {
 function formatOllamaError(e) {
   const message = e && e.message ? e.message : String(e);
   if (isFirefox() && /NetworkError|Failed to fetch|Network request failed/i.test(message)) {
-    return 'Firefox could not reach Ollama. Start Ollama with OLLAMA_ORIGINS=* and try again.';
+    return 'Firefox could not reach Ollama. Set OLLAMA_ORIGINS=moz-extension://*, fully quit and reopen Ollama, then try again.';
   }
   return message;
 }

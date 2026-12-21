@@ -48,7 +48,7 @@ Email Clean helps you keep Gmail organised without handing your inbox to a cloud
 
 **Requirements**
 - Gmail in Chrome, Microsoft Edge, or Firefox 140+.
-- Optional local AI: install Ollama and pull a model. On Firefox, Ollama must be started with `OLLAMA_ORIGINS=*` so its CORS check accepts the extension; Chrome and Edge do not need this setting.
+- Optional local AI: install Ollama and pull a model. On Firefox, Ollama must be started with `OLLAMA_ORIGINS=moz-extension://*` so its CORS check accepts the extension; Chrome and Edge do not need this setting.
 
 ## Single purpose
 
@@ -78,8 +78,8 @@ No `tabs` permission is requested. The extension does not read browsing history.
 - **Firefox:** local AI uses the optional `personalCommunications` and `websiteContent`
   data permissions because snippets are handed to the local Ollama process. Declining
   the permission leaves AI off and does not affect the rest of the extension. Firefox
-  users also need `OLLAMA_ORIGINS=*` set before starting Ollama because Firefox does not
-  apply header rewrites to extension-originated requests.
+  users also need `OLLAMA_ORIGINS=moz-extension://*` set before starting Ollama because
+  Firefox does not apply header rewrites to extension-originated requests.
 
 ## Remote code
 
@@ -118,7 +118,7 @@ Use a demo Gmail account; do not include real personal email addresses or conten
   account. The package includes `browser_specific_settings` with the add-on ID and the
   required no-required-data / optional-AI data declarations. It uses a background page
   instead of a service worker and omits `declarativeNetRequest`. Mention the optional
-  `OLLAMA_ORIGINS=*` setup in the Firefox listing/support notes. AMO signs the package
+  `OLLAMA_ORIGINS=moz-extension://*` setup in the Firefox listing/support notes. AMO signs the package
   before permanent installation.
 
 ## Publishing checklist

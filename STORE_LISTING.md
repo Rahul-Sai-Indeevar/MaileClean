@@ -71,10 +71,12 @@ No `tabs` permission is requested. The extension does not read browsing history.
 ## Data usage disclosure
 
 - Does the extension collect or transmit user data to the developer? **No.**
+- **Handled locally:** email metadata from Gmail (sender, subject, snippet, date, read/unread state). For store data-usage forms, this corresponds to **Personal communications** and **Website content** handled on the user's device.
 - Email metadata is processed locally and stored in browser extension storage.
 - Optional AI requests go only to the user's local Ollama server.
 - No data is sold, shared, or used for advertising, analytics, or creditworthiness.
 - No remote code is loaded; all JavaScript is bundled in the package.
+- **Chrome/Edge data-usage checkboxes:** disclose `Personal communications` and `Website content` as handled locally; do not select sale, sharing, advertising, analytics, or creditworthiness. In any explanation, state that processing stays on the device and optional AI snippets go only to the user's local Ollama process.
 - **Firefox:** local AI uses the optional `personalCommunications` and `websiteContent`
   data permissions because snippets are handed to the local Ollama process. Declining
   the permission leaves AI off and does not affect the rest of the extension. Firefox
@@ -102,7 +104,7 @@ Use a demo Gmail account; do not include real personal email addresses or conten
 
 - **Single purpose:** described above.
 - **Permissions:** use the table above.
-- **Data collection:** no developer collection; local processing only.
+- **Data collection:** no developer collection or off-device transmission; local processing only. Disclose email metadata as `Personal communications` / `Website content` handled locally where the form asks what data is accessed or handled.
 - **Privacy policy:** required because the extension handles email metadata. Link the hosted `PRIVACY.md`.
 - **Distribution:** public.
 - **Pricing:** free.

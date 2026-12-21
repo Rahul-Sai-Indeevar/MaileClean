@@ -5,6 +5,7 @@
 #   dist/email-clean-chrome-v<version>.zip   Chrome Web Store
 #   dist/email-clean-edge-v<version>.zip     Microsoft Edge Add-ons (same package)
 #   dist/email-clean-firefox-v<version>.zip  Firefox Add-ons (AMO)
+#   dist/email-clean-firefox-v<version>-source.zip  AMO source-code upload
 #   dist/chrome-unpacked/                    load unpacked in Chrome
 #   dist/edge-unpacked/                      load unpacked in Edge
 #   dist/firefox-unpacked/                   load temporary add-on in Firefox
@@ -109,9 +110,37 @@ $firefoxStage = New-Stage 'firefox'
 Write-JsonFile $firefoxManifest (Join-Path $firefoxStage 'manifest.json')
 $firefoxZip = New-Zip $firefoxStage "email-clean-firefox-v$version.zip"
 
+# AMO source-code upload: readable sources plus the script that reproduces the
+# Firefox package. This is separate from the installable add-on ZIP.
+$reviewSourceFiles = @(
+  'manifest.json',
+  'firefox-settings.json',
+  'background.js',
+  'content.js',
+  'popup.html',
+  'popup.js',
+  'options.html',
+  'options.js',
+  'build.ps1',
+  'SOURCE_BUILD.md',
+  'README.md',
+  'PRIVACY.md',
+  'LICENSE'
+)
+$sourceStage = Join-Path $dist 'source-unpacked'
+if (Test-Path $sourceStage) { Remove-Item $sourceStage -Recurse -Force }
+New-Item -ItemType Directory -Path $sourceStage | Out-Null
+foreach ($file in $reviewSourceFiles) {
+  Copy-Item (Join-Path $root $file) (Join-Path $sourceStage $file)
+}
+Copy-Item (Join-Path $root 'icons') (Join-Path $sourceStage 'icons') -Recurse
+$sourceZip = New-Zip $sourceStage "email-clean-firefox-v$version-source.zip"
+Remove-Item $sourceStage -Recurse -Force
+
 Write-Host "Built Chrome package:  $chromeZip"
 Write-Host "Built Edge package:    $edgeZip"
 Write-Host "Built Firefox package: $firefoxZip"
+Write-Host "Firefox source ZIP:     $sourceZip"
 Write-Host "Chrome unpacked:       $chromeStage"
 Write-Host "Edge unpacked:         $edgeStage"
 Write-Host "Firefox unpacked:      $firefoxStage"

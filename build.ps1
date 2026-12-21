@@ -51,7 +51,35 @@ function New-Stage($name) {
 function New-Zip($stage, $zipName) {
   $zip = Join-Path $dist $zipName
   if (Test-Path $zip) { Remove-Item $zip -Force }
-  Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+
+  # Compress-Archive writes backslash entry names on Windows PowerShell 5.1.
+  # AMO rejects those, so create the ZIP explicitly with forward-slash entries.
+  Add-Type -AssemblyName System.IO.Compression
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $stream = [System.IO.File]::Open($zip, [System.IO.FileMode]::CreateNew)
+  try {
+    $archive = New-Object System.IO.Compression.ZipArchive(
+      $stream,
+      [System.IO.Compression.ZipArchiveMode]::Create,
+      $true
+    )
+    try {
+      Get-ChildItem -Path $stage -Recurse -File | ForEach-Object {
+        $relative = $_.FullName.Substring($stage.Length) -replace '^[\\/]+', ''
+        $entryName = $relative -replace '\\', '/'
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+          $archive,
+          $_.FullName,
+          $entryName,
+          [System.IO.Compression.CompressionLevel]::Optimal
+        ) | Out-Null
+      }
+    } finally {
+      $archive.Dispose()
+    }
+  } finally {
+    $stream.Dispose()
+  }
   return $zip
 }
 
